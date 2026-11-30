@@ -146,7 +146,9 @@ class NativeRenderer:
     def _subreport_emitter(self, parameters: dict):
         def emit_subreport(sub: PrptBundle, painter: Painter, origin_x: float, origin_y: float,
                            master_row: dict) -> float:
-            if sub is None:
+            # a sub-report whose root style is visible="false" prints nothing
+            # (Java: its root style is the sub-report element's own style)
+            if sub is None or not sub.root_style.visible:
                 return 0.0
             sub_parameters = _subreport_parameters(sub, parameters, master_row)
             rows = self._fetch_rows(sub, sub_parameters)
@@ -172,7 +174,7 @@ class NativeRenderer:
 
         def measure_subreport(sub: PrptBundle, origin_x: float, master_row: dict,
                               measurer) -> float:
-            if sub is None:
+            if sub is None or not sub.root_style.visible:
                 return 0.0
             sub_parameters = _subreport_parameters(sub, parameters, master_row)
             rows = self._fetch_rows(sub, sub_parameters)

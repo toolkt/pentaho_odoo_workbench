@@ -586,3 +586,29 @@ def test_visible_formula_hides_element_per_row():
     prpt = _label_with_formula("")
     assert "PAYEE" in _pdf_text(NativeRenderer(lambda s, p: [{"ceo": "a", "payee": "ACME"}]).render(prpt, {"ids": [1]}))
     assert "PAYEE" not in _pdf_text(NativeRenderer(lambda s, p: [{"ceo": "a", "payee": ""}]).render(prpt, {"ids": [1]}))
+
+
+# ── an invisible sub-report ──────────────────────────────────
+
+def test_subreport_with_invisible_root_style_prints_nothing():
+    # a statement of account (a v19 client) keeps a hidden duplicate of its
+    # totals as a sub-report whose layout.xml root style is visible="false"
+    prpt = _master_with_subreport("", "SELECT line FROM lines", "line")
+    parts = {}
+    with zipfile.ZipFile(io.BytesIO(prpt)) as zf:
+        for name in zf.namelist():
+            parts[name] = zf.read(name)
+    parts["subreport/layout.xml"] = (
+        '<r><element-style><common-styles visible="false"/></element-style>'
+        + parts["subreport/layout.xml"].decode()[3:])
+    hidden = _make_prpt(parts)
+
+    def execute_query(sql, params):
+        if "FROM lines" in sql:
+            return [{"line": "hidden-line"}]
+        return [dict(r) for r in MASTER_ROWS]
+
+    assert "hidden-line" in _pdf_text(NativeRenderer(execute_query).render(prpt, {"ids": [7, 8]}))
+    text = _pdf_text(NativeRenderer(execute_query).render(hidden, {"ids": [7, 8]}))
+    assert "hidden-line" not in text
+    assert "Bill Seven" in text
