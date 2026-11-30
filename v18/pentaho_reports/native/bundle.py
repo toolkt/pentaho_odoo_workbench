@@ -48,8 +48,20 @@ ELEMENT_KINDS = {
 _IGNORED_CHILDREN = {"input-parameter", "output-parameter"}
 
 
+# Attributes in this namespace (html:extra-raw-content, html:class, ...) only
+# feed Pentaho's HTML export. Report Designer writes multi-line ones as child
+# elements (<html:extra-raw-content>&lt;style&gt;…</html:extra-raw-content>)
+# next to an element's real children; for PDF output they mean nothing.
+HTML_ATTRIBUTES_NS = "http://reporting.pentaho.org/namespaces/engine/attributes/html"
+
+
 def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
+
+
+def _is_html_attribute(tag: str) -> bool:
+    """True for an html-export attribute written as a child element."""
+    return tag.startswith("{%s}" % HTML_ATTRIBUTES_NS)
 
 
 def _is_ignorable_child(name: str) -> bool:
@@ -282,7 +294,7 @@ class PrptBundle:
             name = _local(child.tag)
             if name == "element-style":
                 band.style = self._parse_style(child)
-            elif _is_ignorable_child(name):
+            elif _is_ignorable_child(name) or _is_html_attribute(child.tag):
                 continue
             else:
                 band.elements.append(self._parse_element(child))
@@ -314,11 +326,13 @@ class PrptBundle:
                 ea = _attrs_by_local(child)
                 if ea.get("style-key") and ea.get("formula"):
                     el.style_expressions.append((ea["style-key"], ea["formula"]))
-            elif _is_ignorable_child(cname):
+            elif _is_ignorable_child(cname) or _is_html_attribute(child.tag):
                 # dynamic expressions / structural children we don't model —
-                # see _is_ignorable_child. Checked before the band-recursion
-                # branch below so a style-expression sibling of a band's
-                # child elements is skipped rather than mis-parsed as one.
+                # see _is_ignorable_child — and html-export-only attributes
+                # (an attribute-expression targeting one is an *-expression,
+                # skipped the same way). Checked before the band-recursion
+                # branch below so such a sibling of a band's child elements
+                # is skipped rather than mis-parsed as one.
                 continue
             elif kind == "band":
                 el.elements.append(self._parse_element(child))
