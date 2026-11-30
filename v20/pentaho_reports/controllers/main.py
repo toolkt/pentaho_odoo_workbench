@@ -4,7 +4,8 @@ import base64
 import zipfile
 from odoo import http, _
 from odoo.exceptions import AccessError
-from odoo.http import content_disposition, request
+from odoo.http import request
+from odoo.http.stream import content_disposition  # Odoo 20: odoo.http is a package; no longer re-exported
 import logging
 
 from ..native.model import UnsupportedFeature
