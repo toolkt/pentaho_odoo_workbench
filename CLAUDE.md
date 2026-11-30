@@ -10,8 +10,8 @@ folders `v11/pentaho_reports` … `v20/pentaho_reports` sharing one canonical en
 ## Layout
 
 - `engine/native/` — the ONE canonical renderer (`bundle.py` parser, `model.py`,
-  `renderer.py`, `painter.py`, `query.py`, `fonts.py`, `formats.py`, `formula.py`) + its
-  pytest suite.
+  `renderer.py`, `painter.py`, `richtext.py`, `query.py`, `fonts.py`, `formats.py`,
+  `formula.py`) + its pytest suite.
 - `vNN/pentaho_reports/` — per-version module: `models/ir_actions_report.py`,
   `controllers/main.py`, `views/report_views.xml` (+ `views/assets.xml` on 11–14),
   `static/src/js/`, `migrations/NN.0.2.0.0/`, `tests/`, and a synced `native/` copy.

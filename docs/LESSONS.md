@@ -161,3 +161,42 @@ Each: **symptom → cause → fix → where it lives**.
 - **`python -m pytest`: `python: command not found`** → no unversioned `python` on the
   Mac's PATH, and Homebrew's `python3` has no reportlab → run the engine suite with an
   Odoo venv's interpreter (the odoo20 venv has pytest, pypdf and reportlab 4.1.0).
+
+## 2026-11-30 — a v19 client (twg) moving from the Java server to the native renderer
+
+- **Statement of account: every detail row 0pt tall, rows stack into a black block, columns
+  overlap** → the details row is a `layout="row"` band of `min-height="100%"` cells at
+  arbitrary, overlapping x; the engine laid it out as a canvas, where a percentage height
+  counts 0 and x is honored → row/block layouts (`renderer._flow_children`): children in
+  order, x/y ignored, a percentage text cell takes its content height and then fills the row.
+
+- **Column captions 180pt below their band** → the same row band's labels carry stray
+  `y="180"` that only a canvas honors → row layout ignores child y.
+
+- **Totals printed twice** → the last sub-report is a hidden duplicate (root style
+  `visible="false"` in its `layout.xml`), and the engine ignored the root visibility →
+  `NativeRenderer._subreport_emitter` skips it.
+
+- **Certificates print `<b>Ms. …</b>`, `<font color="blue"><u>…` literally** → the fields are
+  `core:rich-text-type="text/html"` and the engine had no rich text → `native/richtext.py`
+  + `Painter.draw_rich/measure_rich`. A text-field *without* the attribute still prints tags
+  as text (as Java does).
+
+- **`UnsupportedFeature: element 'extra-raw-content'`** → Report Designer writes the
+  html-export attribute as a child element `<html:extra-raw-content>` → skip children in the
+  html attributes namespace (`bundle._is_html_attribute`).
+
+- **`UnsupportedFeature: content resource '/Users/…/LETTERHEAD….jpg'`** → not the
+  `resourcekey:` design-time suffix (those already resolved to `resources/…`), but a
+  *different* element with `resource-type="local-ref"` pointing at the designer's Mac → read
+  `resource-type`; a local-ref not in the bundle draws nothing, as on a Java server. Read the
+  failing XML element before trusting the error text's shape.
+
+- **Bold text looks regular in `pdftoppm` PNGs on macOS** → poppler substitutes a non-bold
+  face for the non-embedded base-14 `Helvetica-Bold`; the PDF is right (`pdffonts` lists
+  `Helvetica-Bold`) → judge bold with macOS's rasterizer (`sips -s format png x.pdf --out
+  x.png`, page 1) or Preview.
+
+- **COE reports cannot be rendered from the dev database** → `coe_request` is empty and the
+  report SQL concatenates nullable joins → for local evidence, prepend a read-only CTE that
+  shadows `coe_request` with one synthetic request for a real employee (never commit it).
