@@ -88,13 +88,17 @@ class IrActionsReport(models.Model):
                               report.pentaho_filename, report.name)
 
     def _read_file_from_addons(self, filename):
-        """Read a module-relative file from the addons path, base64-encoded."""
+        """Read a module-relative file from the addons path, as a base64 str.
+
+        Odoo 20's Binary fields reject ``bytes`` on write (they cannot tell raw
+        from base64); a base64 ``str`` is still accepted.
+        """
         for addons_path in ADDONS_PATHS:
             filepath = os.path.join(addons_path.strip(), filename)
             if os.path.exists(filepath):
                 try:
                     with open(filepath, 'rb') as f:
-                        return base64.b64encode(f.read())
+                        return base64.b64encode(f.read()).decode()
                 except OSError as e:
                     _logger.error('Error reading file %s: %s', filepath, e)
         _logger.warning('File %s not found in any addons path: %s',
@@ -110,7 +114,8 @@ class IrActionsReport(models.Model):
             raise ValidationError(_(
                 "No report file found for '%s'. Upload a .prpt file or check "
                 "the file path.") % self.name)
-        return base64.b64decode(self.pentaho_file)
+        # Odoo 20: a Binary field reads as a BinaryValue holding the raw bytes
+        return self.pentaho_file.content
 
     # ── rendering ───────────────────────────────────────────
 

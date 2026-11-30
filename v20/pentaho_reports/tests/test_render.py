@@ -25,7 +25,8 @@ class TestPentahoRender(TransactionCase):
     def setUp(self):
         super(TestPentahoRender, self).setUp()
         with open(FIXTURE, 'rb') as f:
-            self.prpt_b64 = base64.b64encode(f.read())
+            # a base64 str: Odoo 20 Binary fields reject bytes (str works on 11+)
+            self.prpt_b64 = base64.b64encode(f.read()).decode()
         self.Report = self.env['ir.actions.report']
         self.report = self.Report.create({
             'name': 'Pentaho Test Partner List',
@@ -71,6 +72,25 @@ class TestPentahoRender(TransactionCase):
         self.report.with_context(skip_load_file=True).write({'pentaho_file': False})
         with self.assertRaises(ValidationError):
             self.report._render_pentaho_report(self.partners.ids, {})
+
+    def test_load_file_from_addons_path(self):
+        # 'Load file from path' writes the .prpt into the Binary field itself
+        # (Odoo 20 Binary fields reject bytes: the write must use a base64 str)
+        report = self.Report.create({
+            'name': 'Pentaho Test Partner List (from path)',
+            'report_name': 'pentaho_reports.test_partner_list_path',
+            'model': 'res.partner',
+            'report_type': 'pentaho',
+            'pentaho_filename': 'pentaho_reports/tests/fixtures/partner_list.prpt',
+            'pentaho_load_file': True,
+        })
+        self.assertFalse(report.pentaho_load_file)
+        self.assertEqual(report.pentaho_filename, 'partner_list.prpt')
+        with open(FIXTURE, 'rb') as f:
+            self.assertEqual(report._pentaho_prpt_content(), f.read())
+        content, output_type = report._render_pentaho_report(self.partners.ids)
+        self.assertEqual(output_type, 'pdf')
+        self.assertTrue(content.startswith(b'%PDF'))
 
     def test_core_render_dispatch_finds_pentaho(self):
         """Odoo's generic render entry point must reach our renderer on every
