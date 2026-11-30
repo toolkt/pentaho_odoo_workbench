@@ -289,3 +289,17 @@ an uploaded report would be unsafe. A relative local-ref naming a bundle entry i
 `resourcekey:` values are split as Pentaho serializes them (CSV, `;`, `"` quotes) so the
 triple-quoted design-time metadata never shifts the path — *Cost if wrong:* a report whose
 Java server really had that file prints it there and not here (logged as a warning).
+
+**`render_report()` accepts the Tomcat module's call (v17–v20)** — 2026-12-01 — a v19
+client prints certificates with `report.with_context(a={'report_name', 'context':
+{'active_ids'}, 'datas'}).render_report()`, the calling style of the Tomcat-era
+`pentaho_reports` 18.0/19.0.1.x it is switching from; the native signature required a
+report id, so the Print button would raise — *Alternatives:* change each client's code;
+accept every Tomcat positional form too (`(ids)`, `(ids, data)`) — *Why:* the native module
+is sold as a drop-in for that module, and these callers exist in several clients. Only the
+no-report-id form is read the Tomcat way (`_pentaho_legacy_call`): `a` names the report, ids
+and data, else the record the method is called on is the report; the return value is the
+same 4-tuple both modules give. The positional forms stay native because `(ids, data)`
+cannot be told apart from the web client's `(report_id, res_ids, data)` — *Cost if wrong:*
+a client calling `render_report(ids, data)` the Tomcat way still needs a code change.
+v11–v16 have no Tomcat `pentaho_reports` predecessor (their clients ran willowit's module).

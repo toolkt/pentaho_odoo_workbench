@@ -200,3 +200,9 @@ Each: **symptom → cause → fix → where it lives**.
 - **COE reports cannot be rendered from the dev database** → `coe_request` is empty and the
   report SQL concatenates nullable joins → for local evidence, prepend a read-only CTE that
   shadows `coe_request` with one synthetic request for a real employee (never commit it).
+
+- **A switched client's button raises `render_report() missing … 'report_id'`** → client
+  code calls the Tomcat module's way, `report.with_context(a={...}).render_report()` →
+  v17–v20 read that form (`_pentaho_legacy_call`); grep a client for `render_report(` before
+  switching it, and note callers that unpack three values: they were already broken on the
+  Tomcat 18/19 module, which returns four.

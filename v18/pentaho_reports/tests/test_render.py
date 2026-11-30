@@ -6,6 +6,7 @@ Version-agnostic: runs unchanged on Odoo 11 → 19 (see _tagged / _render_dispat
 """
 import base64
 import os
+from unittest.mock import patch
 
 from odoo.exceptions import UserError
 from odoo.tests.common import TransactionCase
@@ -58,6 +59,48 @@ class TestPentahoRender(TransactionCase):
     def test_render_report_zero_rows_still_pdf(self):
         content_b64, _t, _f, _d = self.Report.render_report(self.report.id, [], {})
         self.assertTrue(base64.b64decode(content_b64).startswith(b'%PDF'))
+
+    def _capture_render(self):
+        """Patch _render_pentaho_report to record (report, res_ids, data)."""
+        calls = []
+        cls = type(self.Report)
+        original = cls._render_pentaho_report
+
+        def spy(rec, res_ids, data=None):
+            calls.append((rec, list(res_ids), data))
+            return original(rec, res_ids, data)
+        return calls, patch.object(cls, '_render_pentaho_report', spy)
+
+    def test_render_report_tomcat_style_context_call(self):
+        # The Tomcat-era module's call: report.with_context(a=...).render_report()
+        calls, patcher = self._capture_render()
+        legacy = {'a': {
+            'report_name': self.report.report_name,
+            'context': {'active_ids': self.partners.ids[0]},
+            'datas': {'output_type': 'pdf', 'variables': {'ids': self.partners.ids[:1], 'uid': self.env.uid}},
+        }}
+        with patcher:
+            result = self.report.with_context(**legacy).render_report()
+        content_b64, output_type, filename, _d = result
+        self.assertEqual(output_type, 'pdf')
+        self.assertEqual(filename, self.report.report_name)
+        self.assertTrue(base64.b64decode(content_b64).startswith(b'%PDF'))
+        self.assertEqual(calls[0][0], self.report)
+        self.assertEqual(calls[0][1], self.partners.ids[:1])
+        self.assertEqual(calls[0][2]['variables']['uid'], self.env.uid)
+
+    def test_render_report_record_call_without_arguments(self):
+        calls, patcher = self._capture_render()
+        with patcher:
+            content_b64, _t, filename, _d = self.report.render_report()
+        self.assertTrue(base64.b64decode(content_b64).startswith(b'%PDF'))
+        self.assertEqual(filename, self.report.report_name)
+        self.assertEqual(calls[0][0], self.report)
+        self.assertEqual(calls[0][1], [])
+
+    def test_render_report_without_report_raises(self):
+        with self.assertRaises(UserError):
+            self.Report.render_report()
 
     def test_render_report_rejects_non_pentaho_report(self):
         qweb = self.Report.search([('report_type', '=', 'qweb-pdf')], limit=1)
