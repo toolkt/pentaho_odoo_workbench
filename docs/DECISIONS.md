@@ -174,3 +174,46 @@ psycopg2 cursor of the same connection shares the transaction and snapshot, and 
 cursor-scoped `register_type` affects nothing else; `TestCursor` (12+) is unwrapped
 via `_cursor`, and without a connection the plain cursor path is kept — *Cost if
 wrong:* floats again (the previous behavior), never a crash.
+
+## 2026-11-30 — Odoo 20 (`v20/pentaho_reports`)
+
+Evidence: `build-log/reports/2026-11-30-odoo-20.md`; survey: the "Odoo 20" section of
+`superpowers/specs/2026-08-21-odoo-version-api-survey.md`.
+
+**v20 is family C, copied from v19, changed only where the survey demands** —
+2026-11-30 — Odoo 20 keeps the report-handler registry, python-expression views,
+`jsonrpc` routes and the `_render_<type>(report_ref, res_ids, data)` dispatch — *Why:*
+the v19 → v20 diff is then exactly the two Odoo 20 API changes (the
+`content_disposition` import and Binary values) plus the mechanical edits — *Cost if
+wrong:* a v20-only behavior hiding in the copy; the install test and survey bound it.
+
+**v19 stays the family-C reference for glue changes** — 2026-11-30 — v20 is the
+newer sibling — *Why:* every 17–19 behavior is defined in v19, and v20 differs from
+it only by the two documented API deltas; replaying a v19 change into v20 means
+applying it plus those deltas — *Cost if wrong:* a replay that copies v19's
+`odoo.http` import or Binary handling into v20 fails the v20 install test at once.
+
+**Binary writes use a base64 `str`, not a `BinaryBytes`** — 2026-11-30 — Odoo 20
+rejects `bytes` on a Binary write — *Alternatives:* write
+`odoo.tools.binary.BinaryBytes(raw)` — *Why:* `_read_file_from_addons` keeps its
+"base64-encoded" contract with a one-token change (`.decode()`), and a base64 `str` is
+accepted by every Odoo 11–20; reads use `.content` because `BinaryValue` is what a
+record returns — *Cost if wrong:* none functional; a base64 round trip on load.
+
+**The new path-load test lives only in v20** — 2026-11-30 —
+`test_load_file_from_addons_path` covers the write that Odoo 20 broke and no test
+exercised — *Why:* the brief for this change was not to touch v11–v19 glue; the test
+is version-agnostic (base64 `str`, `_pentaho_prpt_content`) and can be replayed to the
+siblings as-is — *Cost if wrong:* a sibling regression in path loading stays untested.
+
+**No override for `/web/action/load` reading the `.prpt`** — 2026-11-30 — Odoo 20
+dropped `bin_size=True` for report actions, so loading a Pentaho report action reads
+the full Binary before `clean_action` strips it — *Why:* correctness is unaffected,
+`.prpt` files are small, and the Print-menu bindings (`get_bindings`) do not read it —
+*Cost if wrong:* a little extra I/O per report-action load.
+
+**No new harness flag for 20** — 2026-11-30 — `odoo_install_test.sh` derives port
+`18020` from `180NN` and 20 takes the 16+ branch (`--gevent-port`; Darwin-safe
+`set_limit_memory_hard`, Linux-only in `odoo/service/server.py:72-73`) — *Why:* the
+survey found no new CLI requirement; `engine_matrix.sh` already has 20's (Python 3.12,
+reportlab 4.1.0) pair — *Cost if wrong:* none (the run passes).

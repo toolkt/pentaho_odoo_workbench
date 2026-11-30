@@ -17,6 +17,7 @@ One module, built for every supported Odoo:
 | `v17/pentaho_reports` | 17.0 | 3.10 | Python 3.10 · reportlab 3.6.8 |
 | `v18/pentaho_reports` | 18.0 | 3.10 | Python 3.12 · reportlab 4.1.0 |
 | `v19/pentaho_reports` | 19.0 | 3.10 | Python 3.12 · reportlab 4.1.0 |
+| `v20/pentaho_reports` | 20.0 | 3.12 | Python 3.12 · reportlab 4.1.0 |
 
 ## Install
 
@@ -35,7 +36,7 @@ Odoo.sh note: Odoo.sh only auto-loads modules at the root of a repository, so co
 - `vNN/pentaho_reports/native/` — byte-identical copies made by `python3 tools/sync_native.py`.
   **Never edit them**; `python3 tools/check_drift.py` (and a pytest) fails on any difference.
 - `vNN/pentaho_reports/{models,controllers,views,static,tests}` — the per-version Odoo glue
-  (three families: legacy web client 11–14, OWL 15–16, OWL + Python-expression views 17–19).
+  (three families: legacy web client 11–14, OWL 15–16, OWL + Python-expression views 17–20).
 - `fixtures/` — real `.prpt` files with credentials scrubbed (`tools/scrub_fixture.py`).
 - `docs/superpowers/specs/` — the design and the per-version Odoo API survey with file:line evidence.
 
@@ -57,7 +58,7 @@ Engine tests alone: `cd engine/native/tests && python -m pytest` (needs reportla
 
 - [`CLAUDE.md`](CLAUDE.md) — the working agreement for this repo (rules, families table, verify/change recipes); loaded automatically by Claude Code.
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — intention, component map, the definitive three-family table, print data flow, test strategy, environment matrix, known limits.
-- [`docs/ADDING-A-VERSION.md`](docs/ADDING-A-VERSION.md) — the v20 playbook: survey questionnaire, sibling copy, decision checklist, tooling wiring, proof.
+- [`docs/ADDING-A-VERSION.md`](docs/ADDING-A-VERSION.md) — the new-version playbook (used for v20): survey questionnaire, sibling copy, decision checklist, tooling wiring, proof.
 - [`docs/DECISIONS.md`](docs/DECISIONS.md) — every decision with context, alternatives, why, and cost-if-wrong (including mid-build review rulings).
 - [`docs/LESSONS.md`](docs/LESSONS.md) — gotchas: symptom → cause → fix → where it lives.
 - [`docs/HISTORY.md`](docs/HISTORY.md) — timeline from the Java-server origins through the fidelity port to this layout.

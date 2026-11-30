@@ -9,7 +9,7 @@ impossible on Odoo.sh and painful everywhere else. This repo solves it twice ove
 1. a **pure-Python engine** that parses and renders `.prpt` bundles to PDF with
    reportlab (the 2026-08-12 fidelity port — see `PORT_CHANGES.md`: 1582/1639 real
    reports render, ~96.5%), and
-2. **one module per Odoo version** (`v11` … `v19`) so the same engine ships to every
+2. **one module per Odoo version** (`v11` … `v20`) so the same engine ships to every
    client regardless of their Odoo, each folder self-contained and Odoo.sh-friendly
    (copy the folder to the root of an Odoo.sh repo).
 
@@ -42,24 +42,27 @@ impossible on Odoo.sh and painful everywhere else. This repo solves it twice ove
 
 ## The three families (definitive, grep-verified)
 
-| Cell | A: v11 | A: v12–v13 | A: v14 | B: v15 | B: v16 | C: v17–v18 | C: v19 |
-|---|---|---|---|---|---|---|---|
-| JS file | `action_manager.js` | `action_manager.js` | `action_manager.js` | `action_service.js` | `action_service.js` | `action_service.js` | `action_service.js` |
-| JS mechanism | `odoo.define` + include on `report.report` | `odoo.define` + `ActionManager.include` | same | `@odoo-module`, `registry.category("ir.actions.report handlers")` | same | same | same |
-| `_t` source | `require('web.core')` | same | same | `env._t` | `env._t` | `import { _t } from "@web/core/l10n/translation"` | same |
-| assets | `views/assets.xml` | same | same | manifest `'assets'` | same | same | same |
-| view syntax | `attrs=` | `attrs=` | `attrs=` | `attrs=` | `attrs=` | python expressions | python expressions |
-| preview route | `type='json'` | `type='json'` | `type='json'` | `type='json'` | `type='json'` | `type='json'` | `type='jsonrpc'` |
-| `selection_add` `ondelete` | absent | absent | present | present | present | present | present |
-| `create` decorator | `@api.model` (single vals) | `@api.model_create_multi` | same | same | same | same | same |
-| dispatch hook | `render_pentaho(res_ids)` | `render_pentaho(res_ids)` | `_render_pentaho(res_ids)` | `_render_pentaho(res_ids)` | `_render_pentaho(report_ref, res_ids)` | same | same |
-| notification | `do_notify`/`do_warn` | same | `displayNotification` (13 too) | `services.notification` | same | same | same |
-| error idiom | jQuery Deferred `(error, event)` fail + `event.preventDefault()` | same (12) / Promise `.catch` (13) | Promise `.catch` + `errorMessage()` | OWL handler | same | same | same |
+| Cell | A: v11 | A: v12–v13 | A: v14 | B: v15 | B: v16 | C: v17–v18 | C: v19 | C: v20 |
+|---|---|---|---|---|---|---|---|---|
+| JS file | `action_manager.js` | `action_manager.js` | `action_manager.js` | `action_service.js` | `action_service.js` | `action_service.js` | `action_service.js` | `action_service.js` |
+| JS mechanism | `odoo.define` + include on `report.report` | `odoo.define` + `ActionManager.include` | same | `@odoo-module`, `registry.category("ir.actions.report handlers")` | same | same | same | same |
+| `_t` source | `require('web.core')` | same | same | `env._t` | `env._t` | `import { _t } from "@web/core/l10n/translation"` | same | same |
+| assets | `views/assets.xml` | same | same | manifest `'assets'` | same | same | same | same |
+| view syntax | `attrs=` | `attrs=` | `attrs=` | `attrs=` | `attrs=` | python expressions | python expressions | python expressions |
+| preview route | `type='json'` | `type='json'` | `type='json'` | `type='json'` | `type='json'` | `type='json'` | `type='jsonrpc'` | `type='jsonrpc'` |
+| `selection_add` `ondelete` | absent | absent | present | present | present | present | present | present |
+| `create` decorator | `@api.model` (single vals) | `@api.model_create_multi` | same | same | same | same | same | same |
+| dispatch hook | `render_pentaho(res_ids)` | `render_pentaho(res_ids)` | `_render_pentaho(res_ids)` | `_render_pentaho(res_ids)` | `_render_pentaho(report_ref, res_ids)` | same | same | same |
+| notification | `do_notify`/`do_warn` | same | `displayNotification` (13 too) | `services.notification` | same | same | same | same |
+| error idiom | jQuery Deferred `(error, event)` fail + `event.preventDefault()` | same (12) / Promise `.catch` (13) | Promise `.catch` + `errorMessage()` | OWL handler | same | same | same | same |
+| `content_disposition` import | `odoo.http` | same | same | same | same | same | same | **`odoo.http.stream`** (`odoo.http` is a package) |
+| Binary field value (`pentaho_file`) | base64 `bytes`/`str` | same | same | same | same | same | same | **`BinaryValue`**: write a base64 `str`, read `.content` |
 
-(Verify any cell: `grep -l jsonrpc v*/pentaho_reports/controllers/main.py` → v19 only;
+(Verify any cell: `grep -l jsonrpc v*/pentaho_reports/controllers/main.py` → v19–v20;
+`grep -l odoo.http.stream v*/pentaho_reports/controllers/main.py` → v20 only;
 `grep -L ondelete v*/pentaho_reports/models/ir_actions_report.py` → v11–v13;
 `ls v*/pentaho_reports/static/src/js/` → `action_manager.js` on 11–14,
-`action_service.js` on 15–19.)
+`action_service.js` on 15–20.)
 
 Shared by every version: `render_report(report_id, res_ids, data)` (the JS entry
 point, stable name + arity everywhere) and `_render_pentaho_report(res_ids,
@@ -88,18 +91,20 @@ hooks above are thin aliases Odoo's generic report machinery calls.
   `partner_list.prpt` (evergood layout re-pointed at `res_partner`) that the Odoo
   module tests install and render. Absent fixtures SKIP, never error.
 - **Engine matrix** (`tools/engine_matrix.sh`): the suite under every
-  (Python, reportlab) pair the nine Odoo venvs ship — py3.6×rl3.5.59,
+  (Python, reportlab) pair the ten Odoo venvs ship — py3.6×rl3.5.59,
   py3.9×{3.5.59, 4.4.10, 5.0.0}, py3.10×3.6.8, py3.12×4.1.0. Venvs are cached with a
   `.ready` sentinel; a PIP failure removes the venv (no false PASS).
 - **Module tests** (per `vNN/.../tests/`): version-agnostic by construction —
   `tagged` fallback for Odoo 11 (its at-install slot is demo-gated), `group_ids` vs
   `groups_id` detection (renamed in 19), JSON posted via `self.opener` (16+ test
   mode 400s foreign sessions), dispatch-shape detection, `fileToken` cookie assert.
+  v20 writes the fixture as a base64 `str` (Odoo 20 Binary fields reject `bytes`) and
+  adds `test_load_file_from_addons_path` (the "Load file from path" write).
 - **Install harness** (`tools/odoo_install_test.sh NN`): createdb → `odoo-bin -i
   pentaho_reports --test-enable` on port `180NN` → scan the log for failures →
   dropdb (always, also on failure). PASS = module installed AND tests ran clean.
 - **Acceptance** (`tools/test_matrix.sh`): drift → per-folder compileall with that
-  Odoo's interpreter (+ engine on py3.6) → engine matrix → nine installs. 21 rows.
+  Odoo's interpreter (+ engine on py3.6) → engine matrix → ten installs. 23 rows.
 
 ## Environment matrix
 
@@ -114,6 +119,7 @@ hooks above are thin aliases Odoo's generic report machinery calls.
 | 17 | 3.10 | 3.6.8 | gevent port |
 | 18 | 3.12 | 4.1.0 | |
 | 19 | 3.12 | 4.1.0 | `jsonrpc` route, `group_ids` |
+| 20 | 3.12 | 4.1.0 | as 19 (no new harness flag); `odoo.http.stream` import, `BinaryValue` fields |
 
 ## Known limits / out of scope
 
