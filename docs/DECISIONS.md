@@ -217,3 +217,89 @@ the full Binary before `clean_action` strips it — *Why:* correctness is unaffe
 `set_limit_memory_hard`, Linux-only in `odoo/service/server.py:72-73`) — *Why:* the
 survey found no new CLI requirement; `engine_matrix.sh` already has 20's (Python 3.12,
 reportlab 4.1.0) pair — *Cost if wrong:* none (the run passes).
+
+## 2026-11-30 — engine gaps found switching a v19 client (twg) to the native renderer
+
+Evidence: `build-log/reports/2026-11-30-twg-engine-gaps.md`. No Java server was available
+for this client; the semantics below follow Pentaho Reporting Classic as documented and as
+the reports' own design implies (fields laid on the grid the layout produces), and each is
+pinned by synthetic tests.
+
+**Row and block layouts place children in order and ignore their x/y** — 2026-11-30 — the
+statement of account's details row is a `layout="row"` band of `min-height="100%"` cells at
+overlapping x; the certificates use `layout="block"` bands for paragraphs and table rows —
+*Alternatives:* honor x/y inside row/block bands (the old behavior for row y) — *Why:* that
+is what these layouts mean in Pentaho; row: left to right by min-width, row height = tallest
+child; block: top to bottom, each child at the band's width (its min-width when wider),
+invisible children take no space — *Cost if wrong:* a row/block band whose designer relied
+on x/y offsets renders shifted; canvas and inline bands are untouched (same code path,
+pixel-identical on all 9 fixtures and 19 other client reports).
+
+**A percentage-height text child of a row/block band takes its content height** —
+2026-11-30 — `100%` cannot resolve against a band whose height is itself the result of the
+layout — *Alternatives:* count it as 0 (old: rows 0pt tall, a black block of borders);
+require `dynamic-height` as the canvas rule does — *Why:* CSS treats such a percentage as
+auto; the cells then fill the row height, so borders line up — *Cost if wrong:* a row is
+taller than Java's by the cell insets. The canvas rule (only `dynamic-height` cells grow a
+band) is unchanged.
+
+**A root-level band honors `layout="row"|"block"` too** — 2026-11-30 — a payslip report
+sets `layout="block"` on its report-header root band — *Why:* same semantics as a nested
+band; without it the payslip's boxes overlapped at their design-time y — *Cost if wrong:*
+root bands of other reports with those layouts change; none in the fixtures.
+
+**A sub-report whose root style is `visible="false"` prints nothing** — 2026-11-30 — the
+statement of account keeps a hidden duplicate of its totals as a sub-report — *Why:* in Java
+the sub-report's root style is the sub-report element's own style — *Cost if wrong:* none
+seen; a visible root style behaves as before.
+
+**Rich text: a small HTML subset, not an HTML/CSS engine** — 2026-11-30 — certificates put
+`<b>`, `<font color size>`, `<u>`, `<p>`, `<br>`, one-column `<table>` rows and entities into
+`rich-text-type="text/html"` fields — *Alternatives:* strip tags to plain text; a full
+HTML renderer (no such dependency fits the 3.6 floor and reportlab-only rule) — *Why:* the
+stdlib `HTMLParser` plus ~250 lines (`native/richtext.py`) covers every construct in the
+client's SQL: styled runs, block/line breaks, HTML whitespace collapsing, Swing's
+`<font size>` map (8/10/12/14/18/24/36pt), `<a href>` blue+underlined; unknown tags are
+dropped with their text kept, `<style>`/`<script>` content dropped, raw tags never print;
+plain text wraps exactly like a plain element — *Cost if wrong:* paragraphs get no margin
+(Swing's default stylesheet gives `<p>` a top margin; the reports themselves add `<br>`
+between paragraphs, which suggests Java showed none), multi-column tables flow inline,
+`justify` renders left.
+
+**`line-height` is a minimum line pitch with the leading split evenly** — 2026-11-30 — the
+clearance certificates set `line-height="20"` on 11pt text, a PhilHealth letter
+`line-height="15"` on 12pt — *Why:* the PhilHealth letter's overlaid fields land exactly on
+its blanks with 15pt lines and half the leading above the glyphs; unset or smaller than the
+font size changes nothing (calibration geometry intact) — *Cost if wrong:* lines sit up to
+half a leading higher or lower than Java's.
+
+**html-namespace attributes are ignored for PDF; other unknown elements still raise** —
+2026-11-30 — `<html:extra-raw-content>` children failed the certificate with
+`UnsupportedFeature` — *Alternatives:* skip every non-core namespace — *Why:* only the html
+namespace is HTML-export-only by definition; an `attribute-expression` targeting it was
+already skipped as an `*-expression` — *Cost if wrong:* a future output-specific namespace
+raises until added.
+
+**Resource keys parsed as CSV; a missing `local-ref` draws nothing** — 2026-11-30 — a
+clearance certificate's letterhead is `resource-type="local-ref"` to a designer's
+`/Users/…` file that is not in the bundle — *Alternatives:* read the path from the host;
+fail the report (old) — *Why:* Java loads a local-ref from the report server's disk, where
+that path does not exist, so it prints no letterhead; reading arbitrary host paths named by
+an uploaded report would be unsafe. A relative local-ref naming a bundle entry is read.
+`resourcekey:` values are split as Pentaho serializes them (CSV, `;`, `"` quotes) so the
+triple-quoted design-time metadata never shifts the path — *Cost if wrong:* a report whose
+Java server really had that file prints it there and not here (logged as a warning).
+
+**`render_report()` accepts the Tomcat module's call (v17–v20)** — 2026-12-01 — a v19
+client prints certificates with `report.with_context(a={'report_name', 'context':
+{'active_ids'}, 'datas'}).render_report()`, the calling style of the Tomcat-era
+`pentaho_reports` 18.0/19.0.1.x it is switching from; the native signature required a
+report id, so the Print button would raise — *Alternatives:* change each client's code;
+accept every Tomcat positional form too (`(ids)`, `(ids, data)`) — *Why:* the native module
+is sold as a drop-in for that module, and these callers exist in several clients. Only the
+no-report-id form is read the Tomcat way (`_pentaho_legacy_call`): `a` names the report, ids
+and data, else the record the method is called on is the report; the return value is the
+same 4-tuple both modules give. The positional forms stay native because `(ids, data)`
+cannot be told apart from the web client's `(report_id, res_ids, data)` — *Cost if wrong:*
+a client calling `render_report(ids, data)` the Tomcat way still needs a code change.
+v11–v16 have no Tomcat `pentaho_reports` predecessor (their clients ran willowit's module).

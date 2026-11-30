@@ -45,6 +45,16 @@
   `str`, read `.content`). `v20/pentaho_reports` = v19 + those two fixes + one new
   test; tooling extended to 11–20 (23 matrix rows).
 
+- **2026-11-30 — engine gaps from a v19 client (twg)**
+  (`build-log/reports/2026-11-30-twg-engine-gaps.md`): switching the client's reports from
+  the Java server to the native renderer exposed four gaps — `layout="row"` details rows
+  (0pt tall, a black block), HTML rich-text fields printing raw tags,
+  `<html:extra-raw-content>` children raising, and a letterhead `local-ref` raising — plus
+  block layout and an invisible duplicate sub-report found while verifying. Fixed in the
+  engine (new `native/richtext.py`; row/block layouts; `line-height`), synthetic tests for
+  each construct, every v11–v20 copy synced; all 9 fixtures and 19 other client reports
+  render pixel-identically; acceptance matrix re-run.
+
 ## How it was built
 
 Brainstorm → spec → plan → task-by-task execution with an independent review per

@@ -20,8 +20,13 @@ impossible on Odoo.sh and painful everywhere else. This repo solves it twice ove
     styles into `model.py` records (`Element`, `Band`, `Group`, `Style`, `PageDef`,
     `PlainParameter` — plain classes with a `_Record` base, not dataclasses).
   - `renderer.py` — band/group flow: partitions rows, emits headers/details/footers,
-    handles nested `group-body` groups and sub-reports.
-  - `painter.py` — reportlab drawing: fonts, wrapping, borders, images, barcodes.
+    handles nested `group-body` groups and sub-reports; band layouts canvas (x/y),
+    `row` (left to right), `block` (top to bottom), `inline`.
+  - `painter.py` — reportlab drawing: fonts, wrapping, `line-height`, borders, images,
+    barcodes, and rich-text lines.
+  - `richtext.py` — `rich-text-type="text/html"` values: the inline HTML subset
+    (`<b> <i> <u> <font> <span style> <br> <p> <tr>`, entities) → word-wrapped lines of
+    styled runs; unknown tags dropped, text kept.
   - `query.py` — `${param}` placeholder → psycopg2 parameters; the report's
     `static-query` runs on **Odoo's own database connection** (the JDBC block in the
     `.prpt` is never used — which is why fixtures can be credential-scrubbed). The

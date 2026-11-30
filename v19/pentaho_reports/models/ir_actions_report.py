@@ -189,13 +189,45 @@ class IrActionsReport(models.Model):
         report = self._get_report(report_ref)
         return report._render_pentaho_report(res_ids, data)
 
+    def _pentaho_legacy_call(self, res_ids, data):
+        """(report, res_ids, data) for a call in the Tomcat module's style.
+
+        The Tomcat-era pentaho_reports (18.0/19.0.1.x) let client code call
+        ``report.with_context(a={...}).render_report()`` with no arguments:
+        ``a['report_name']`` names the report, ``a['context']['active_ids']``
+        the records and ``a['datas']`` the data; without ``a`` the record the
+        method is called on is the report. Client modules still do this
+        (e.g. printing a certificate), so keep accepting it.
+        """
+        legacy = self.env.context.get('a')
+        report = self.browse()
+        if isinstance(legacy, dict):
+            if legacy.get('report_name'):
+                report = self.search([('report_name', '=', legacy['report_name']),
+                                      ('report_type', '=', 'pentaho')], limit=1)
+            active_ids = (legacy.get('context') or {}).get('active_ids')
+            if active_ids:
+                res_ids = active_ids
+            if legacy.get('datas'):
+                data = legacy['datas']
+        if not report and len(self) == 1:
+            report = self
+        if isinstance(res_ids, int):
+            res_ids = [res_ids]
+        return report, list(res_ids or []), data or {}
+
     @api.model
-    def render_report(self, report_id, res_ids=None, data=None):
+    def render_report(self, report_id=None, res_ids=None, data=None):
         """UI entry point → (content_b64, output_type, filename, direct_print).
 
         Called over ORM by the JS action handler with the report id, the
-        active record ids, and the action's ``data`` dict.
+        active record ids, and the action's ``data`` dict. Called with no
+        report id, it reads the call the Tomcat module's way
+        (``_pentaho_legacy_call``) and returns the same tuple.
         """
+        if report_id is None:
+            report, res_ids, data = self._pentaho_legacy_call(res_ids, data)
+            report_id = report.id or 0
         report = self.browse(report_id).exists()
         if not report or report.report_type != 'pentaho':
             raise UserError(_('Report %s is not a Pentaho report') % report_id)

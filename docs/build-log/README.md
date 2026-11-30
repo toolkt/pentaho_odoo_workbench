@@ -21,3 +21,7 @@ per-version Odoo API facts (file:line evidence) are
 
 - `reports/2026-11-30-odoo-20.md` — adding Odoo 20: the survey-predicted failures on the
   plain v19 copy, the two v20 fixes, and the 23/23 acceptance matrix.
+
+- `reports/2026-11-30-twg-engine-gaps.md` — four engine gaps found switching a v19 client
+  (twg) from the Java server (row/block layouts, HTML rich text, html-export attributes,
+  resource keys / local-ref), with before/after evidence and the acceptance matrix.

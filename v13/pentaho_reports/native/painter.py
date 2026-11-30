@@ -15,7 +15,7 @@ from typing import Dict, List, Optional, Tuple
 from reportlab.lib import colors as rl_colors
 from reportlab.pdfbase import pdfmetrics
 
-from . import fonts
+from . import fonts, richtext
 from .model import Style
 
 _logger = logging.getLogger(__name__)
@@ -114,6 +114,12 @@ def text_block_height(num_lines: int, size: float) -> float:
     return num_lines * size
 
 
+def line_advance(size: float, style: Style) -> float:
+    """Line pitch: the font size, or the text-styles line-height when larger
+    (a minimum line height, as in the Java engine)."""
+    return max(size, style.line_height or 0.0)
+
+
 def _insets(style: Style) -> Dict[str, float]:
     """Content-box inset per side = padding + border width (Java box model)."""
     out = {}
@@ -139,7 +145,7 @@ class Painter:
         font, size = self._font(style)
         ins = _insets(style)
         lines = wrap_text(text, font, size, width - ins["left"] - ins["right"])
-        return text_block_height(len(lines), size) + ins["top"] + ins["bottom"]
+        return len(lines) * line_advance(size, style) + ins["top"] + ins["bottom"]
 
     def draw_text(self, box, text: str, style: Style) -> None:
         if text is None or text == "":
@@ -152,26 +158,18 @@ class Painter:
 
         # min-height is a minimum: all wrapped lines render even when the
         # element is not dynamic-height (matches the Java engine)
-        block_h = text_block_height(len(lines), size)
-        content_top = y + ins["top"]
-        content_bottom = y + h - ins["bottom"]
+        advance = line_advance(size, style)
+        block_h = len(lines) * advance
+        top = self._block_top(y, h, ins, block_h, style)
 
-        valign = style.valign or "top"
-        if valign == "middle":
-            top = max(content_top, (content_top + content_bottom) / 2.0 - block_h / 2.0)
-        elif valign == "bottom":
-            # the engine aligns the block bottom a further bottom-inset up,
-            # clamped so the block never starts above the content top
-            top = max(content_top, content_bottom - ins["bottom"] - block_h)
-        else:
-            top = content_top
-
-        asc = max_ascent(font, size)
+        # a line-height above the font size spreads its leading evenly
+        # above and below the glyphs
+        asc = max_ascent(font, size) + (advance - size) / 2.0
         self.c.setFont(font, size)
         self.c.setFillColorRGB(0, 0, 0)
         align = style.align or "left"
         for i, line in enumerate(lines):
-            pdf_y = self._pdf_y(top + asc + i * size)
+            pdf_y = self._pdf_y(top + asc + i * advance)
             if align == "right":
                 self.c.drawRightString(x + w - ins["right"], pdf_y, line)
                 line_x = x + w - ins["right"] - pdfmetrics.stringWidth(line, font, size)
@@ -185,6 +183,78 @@ class Painter:
                 lw = pdfmetrics.stringWidth(line, font, size)
                 self.c.setLineWidth(max(0.5, size / 18.0))
                 self.c.line(line_x, pdf_y - 1.5, line_x + lw, pdf_y - 1.5)
+
+    def _block_top(self, y: float, h: float, ins: Dict[str, float], block_h: float,
+                   style: Style) -> float:
+        content_top = y + ins["top"]
+        content_bottom = y + h - ins["bottom"]
+        valign = style.valign or "top"
+        if valign == "middle":
+            return max(content_top, (content_top + content_bottom) / 2.0 - block_h / 2.0)
+        if valign == "bottom":
+            # the engine aligns the block bottom a further bottom-inset up,
+            # clamped so the block never starts above the content top
+            return max(content_top, content_bottom - ins["bottom"] - block_h)
+        return content_top
+
+    # ── rich text (core:rich-text-type="text/html") ─────────
+
+    def _rich_lines(self, html: str, style: Style, width: float):
+        size = style.font_size or fonts.DEFAULT_SIZE
+        base = richtext.Fmt(style.font_face, size, bool(style.bold), bool(style.italic),
+                            bool(style.underline), False, None)
+        ins = _insets(style)
+        inner_w = max(1.0, width - ins["left"] - ins["right"])
+        return richtext.layout(html, base, inner_w, style.align), ins, inner_w
+
+    def measure_rich(self, html: str, style: Style, width: float) -> float:
+        lines, ins, _w = self._rich_lines(html, style, width)
+        return sum(line_advance(l.size, style) for l in lines) + ins["top"] + ins["bottom"]
+
+    def draw_rich(self, box, html: str, style: Style) -> None:
+        """Rich text: styled fragments per line, wrapped like plain text
+        (line pitch = the line's largest font, or line-height)."""
+        if not html:
+            return
+        x, y, w, h = box
+        lines, ins, inner_w = self._rich_lines(html, style, w)
+        block_h = sum(line_advance(l.size, style) for l in lines)
+        top = self._block_top(y, h, ins, block_h, style)
+        for line in lines:
+            advance = line_advance(line.size, style)
+            asc = max([max_ascent(richtext.font_name(f), f.size) for _t, f in line.fragments]
+                      or [0.0]) + (advance - line.size) / 2.0
+            pdf_y = self._pdf_y(top + asc)
+            align = line.align or "left"
+            if align == "right":
+                cx = x + w - ins["right"] - line.width
+            elif align == "center":
+                cx = x + ins["left"] + (inner_w - line.width) / 2.0
+            else:
+                cx = x + ins["left"]
+            # one text object per line keeps the line extractable as text
+            text_obj = self.c.beginText(cx, pdf_y)
+            decorations = []
+            for text, fmt in line.fragments:
+                font = richtext.font_name(fmt)
+                tw = pdfmetrics.stringWidth(text, font, fmt.size)
+                rgb = parse_color(fmt.color) or (0, 0, 0)
+                text_obj.setFont(font, fmt.size)
+                text_obj.setFillColorRGB(*rgb)
+                text_obj.textOut(text)
+                if fmt.underline:
+                    decorations.append((rgb, fmt.size, cx, pdf_y - 1.5, tw))
+                if fmt.strike:
+                    decorations.append((rgb, fmt.size, cx, pdf_y + fmt.size * 0.3, tw))
+                cx += tw
+            self.c.drawText(text_obj)
+            for rgb, size, lx, ly, lw in decorations:
+                self.c.setStrokeColorRGB(*rgb)
+                self.c.setLineWidth(max(0.5, size / 18.0))
+                self.c.line(lx, ly, lx + lw, ly)
+            top += advance
+        self.c.setFillColorRGB(0, 0, 0)
+        self.c.setStrokeColorRGB(0, 0, 0)
 
     def _font(self, style: Style) -> Tuple[str, float]:
         size = style.font_size or fonts.DEFAULT_SIZE

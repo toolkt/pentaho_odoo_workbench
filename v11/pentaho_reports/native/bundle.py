@@ -3,6 +3,7 @@
 Only the feature subset used by the Piaggio reports is understood; anything
 else raises UnsupportedFeature so callers can surface a clear error.
 """
+import csv
 import io
 import logging
 import zipfile
@@ -48,8 +49,20 @@ ELEMENT_KINDS = {
 _IGNORED_CHILDREN = {"input-parameter", "output-parameter"}
 
 
+# Attributes in this namespace (html:extra-raw-content, html:class, ...) only
+# feed Pentaho's HTML export. Report Designer writes multi-line ones as child
+# elements (<html:extra-raw-content>&lt;style&gt;…</html:extra-raw-content>)
+# next to an element's real children; for PDF output they mean nothing.
+HTML_ATTRIBUTES_NS = "http://reporting.pentaho.org/namespaces/engine/attributes/html"
+
+
 def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
+
+
+def _is_html_attribute(tag: str) -> bool:
+    """True for an html-export attribute written as a child element."""
+    return tag.startswith("{%s}" % HTML_ATTRIBUTES_NS)
 
 
 def _is_ignorable_child(name: str) -> bool:
@@ -87,6 +100,24 @@ def _to_float(value: Optional[str], default: float = 0.0) -> float:
         # raising ValueError from float("").
         return default
     return float(value)
+
+
+def _resource_key_path(value: str) -> Optional[str]:
+    """Bundle path of a serialized 'resourcekey:<loader>;<path>;<metadata>'.
+
+    The serialization is CSV with ';' separators and '"' quoting, so the
+    metadata field arrives wrapped in three double quotes (a quoted field
+    whose own value starts and ends with one) and may itself contain ';'; a
+    path that needed quoting would be quoted the same way.
+    """
+    body = value[len("resourcekey:"):]
+    try:
+        fields = next(csv.reader([body], delimiter=";", quotechar='"'))
+    except (csv.Error, StopIteration):
+        return None
+    if len(fields) < 2:
+        return None
+    return fields[1].strip() or None
 
 
 class PrptBundle:
@@ -282,7 +313,7 @@ class PrptBundle:
             name = _local(child.tag)
             if name == "element-style":
                 band.style = self._parse_style(child)
-            elif _is_ignorable_child(name):
+            elif _is_ignorable_child(name) or _is_html_attribute(child.tag):
                 continue
             else:
                 band.elements.append(self._parse_element(child))
@@ -299,8 +330,10 @@ class PrptBundle:
         a = _attrs_by_local(node)
         el.field = a.get("field")
         el.fmt = a.get("format") or a.get("format-string")
+        el.rich_text = a.get("rich-text-type")
         if kind in ("simple-barcodes", "simple-barcode"):
             el.barcode_type = a.get("type")
+        resource_type = None
 
         for child in node:
             cname = _local(child.tag)
@@ -308,17 +341,20 @@ class PrptBundle:
                 el.style = self._parse_style(child)
             elif cname == "value":
                 el.value = child.text or ""
+                resource_type = _attrs_by_local(child).get("resource-type")
             elif cname == "style-expression":
                 # per-row styling formula, e.g. border-top-style =
                 # IF(ISBLANK([ceo]); "none"; "solid") — evaluated at render
                 ea = _attrs_by_local(child)
                 if ea.get("style-key") and ea.get("formula"):
                     el.style_expressions.append((ea["style-key"], ea["formula"]))
-            elif _is_ignorable_child(cname):
+            elif _is_ignorable_child(cname) or _is_html_attribute(child.tag):
                 # dynamic expressions / structural children we don't model —
-                # see _is_ignorable_child. Checked before the band-recursion
-                # branch below so a style-expression sibling of a band's
-                # child elements is skipped rather than mis-parsed as one.
+                # see _is_ignorable_child — and html-export-only attributes
+                # (an attribute-expression targeting one is an *-expression,
+                # skipped the same way). Checked before the band-recursion
+                # branch below so such a sibling of a band's child elements
+                # is skipped rather than mis-parsed as one.
                 continue
             elif kind == "band":
                 el.elements.append(self._parse_element(child))
@@ -326,7 +362,7 @@ class PrptBundle:
                 raise UnsupportedFeature("%s child %r" % (kind, cname))
 
         if kind == "content":
-            el.resource = self._load_resource(el.value)
+            el.resource = self._load_resource(el.value, resource_type)
         if kind == "sub-report":
             href = a.get("href", "")
             # href "/subreport/content.xml" → nested bundle dir "subreport/".
@@ -376,22 +412,46 @@ class PrptBundle:
                     el.style.x = el.subreport.root_style.x
         return el
 
-    def _load_resource(self, value: Optional[str]) -> bytes:
-        """Resolve a static <content> resource-key to bytes from the bundle.
+    def _load_resource(self, value: Optional[str],
+                       resource_type: Optional[str] = None) -> Optional[bytes]:
+        """Resolve a static <content> value to image bytes from the bundle.
 
-        Value looks like 'resourcekey:<loader class>;resources/image.jpeg;<meta>'.
+        resource-type="resource-key" (what Report Designer writes for an
+        image embedded in the bundle) is a serialized Pentaho ResourceKey:
+        'resourcekey:<loader class>;resources/image.jpeg;<metadata>', the
+        metadata a triple-quoted 'l:designtime::original_value=/Users/…/a.jpg'
+        (see _resource_key_path). The bundle path is the field after the
+        loader class; the metadata names the designer's original file and is
+        never a path to read. A key whose part is missing raises: the bundle
+        itself is broken.
+
+        resource-type="local-ref" is a path the Java engine loads from the
+        report server's filesystem, typically a designer's absolute
+        '/Users/…/letterhead.jpg' that does not exist there, so Java draws
+        nothing. A relative local-ref naming a bundle entry is read from the
+        bundle; anything else renders as an empty image (logged), never from
+        the Odoo host's disk.
         """
-        path = None
-        if value and value.startswith("resourcekey:"):
-            parts = value.split(";")
-            if len(parts) >= 2:
-                path = parts[1]
-        if not path:
-            raise UnsupportedFeature("content resource %r" % (value or "")[:80])
-        try:
-            return self._zf.read(self._prefix + path)
-        except KeyError:
-            raise UnsupportedFeature("content resource file %r not in bundle" % path)
+        value = (value or "").strip()
+        if value.startswith("resourcekey:"):
+            path = _resource_key_path(value)
+            if not path:
+                raise UnsupportedFeature("content resource %r" % value[:80])
+            try:
+                return self._zf.read(self._prefix + path)
+            except KeyError:
+                raise UnsupportedFeature("content resource file %r not in bundle" % path)
+        if resource_type == "local-ref":
+            names = set(self._zf.namelist())
+            if value and not value.startswith("/") and ":" not in value:
+                for candidate in (self._prefix + value, value):
+                    if candidate in names:
+                        return self._zf.read(candidate)
+            _logger.warning("content resource %r is not in the bundle (the Java "
+                            "engine cannot load it on a server either); drawing "
+                            "nothing", value[:120])
+            return None
+        raise UnsupportedFeature("content resource %r" % value[:80])
 
     # ── styles ──────────────────────────────────────────────
 
@@ -424,6 +484,9 @@ class PrptBundle:
                     if attr in a:
                         setattr(style, attr, a[attr] == "true")
                         explicit.add(attr)
+                if a.get("line-height"):
+                    style.line_height = _to_float(a["line-height"]) or None
+                    explicit.add("line_height")
             elif pname == "band-styles":
                 style.layout = a.get("layout", style.layout)
             elif pname == "common-styles":

@@ -18,6 +18,7 @@ from .model import Band, BorderSide, Element, Group, UnsupportedFeature
 from .painter import Painter
 from .query import prepare_sql
 from .formats import format_text_value, format_value
+from .richtext import plain_text
 
 
 def _leaf_group(group: Group) -> Group:
@@ -146,7 +147,9 @@ class NativeRenderer:
     def _subreport_emitter(self, parameters: dict):
         def emit_subreport(sub: PrptBundle, painter: Painter, origin_x: float, origin_y: float,
                            master_row: dict) -> float:
-            if sub is None:
+            # a sub-report whose root style is visible="false" prints nothing
+            # (Java: its root style is the sub-report element's own style)
+            if sub is None or not sub.root_style.visible:
                 return 0.0
             sub_parameters = _subreport_parameters(sub, parameters, master_row)
             rows = self._fetch_rows(sub, sub_parameters)
@@ -172,7 +175,7 @@ class NativeRenderer:
 
         def measure_subreport(sub: PrptBundle, origin_x: float, master_row: dict,
                               measurer) -> float:
-            if sub is None:
+            if sub is None or not sub.root_style.visible:
                 return 0.0
             sub_parameters = _subreport_parameters(sub, parameters, master_row)
             rows = self._fetch_rows(sub, sub_parameters)
@@ -230,6 +233,17 @@ def _element_text(el: Element, row: dict) -> str:
     return format_value(value, el.fmt)
 
 
+def _is_html(el: Element) -> bool:
+    return (el.rich_text or "").strip().lower() == "text/html"
+
+
+def _measure_text(el: Element, painter: Painter, text: str, width: float) -> float:
+    """Height of an element's text in a box `width` wide, insets included."""
+    if _is_html(el):
+        return painter.measure_rich(text, el.style, width)
+    return painter.measure_text(text, el.style, width)
+
+
 def _side_inset(style, side: str) -> float:
     """Content inset of one band side: padding + border width (Java box model)."""
     border = style.borders.get(side)
@@ -265,16 +279,30 @@ def _row_styled(el: Element, row: dict) -> Element:
     return styled
 
 
+_TEXT_KINDS = ("label", "text-field", "number-field", "date-field")
+# band layouts that place children in order and ignore their x/y
+_FLOW_LAYOUTS = ("row", "block")
+
+
 def _band_height(band: Band, painter: Painter, row: dict, measure_sub=None) -> float:
-    """Height of a band instance = max bottom edge of its content (+ insets)."""
+    """Height of a band instance = max bottom edge of its content (+ insets).
+
+    A row band is as tall as its tallest child, a block band as tall as its
+    children stacked (see _flow_children); every other layout is a canvas.
+    """
     if not band.style.visible:
         return 0.0
     content = 0.0
-    for el in band.elements:
-        el = _row_styled(el, row)
-        if not el.style.visible:
-            continue  # invisible elements take no space (Java default)
-        content = max(content, el.style.y + _element_height(el, painter, row, measure_sub))
+    if band.style.layout in _FLOW_LAYOUTS:
+        heights = [h for _c, _w, h in _flow_children(band, painter, row, measure_sub)]
+        if heights:
+            content = max(heights) if band.style.layout == "row" else sum(heights)
+    else:
+        for el in band.elements:
+            el = _row_styled(el, row)
+            if not el.style.visible:
+                continue  # invisible elements take no space (Java default)
+            content = max(content, el.style.y + _element_height(el, painter, row, measure_sub))
     if band.elements:
         content += _side_inset(band.style, "top") + _side_inset(band.style, "bottom")
     return max(band.style.height, content)
@@ -299,14 +327,53 @@ def _element_height(el: Element, painter: Painter, row: dict, measure_sub=None) 
         if el.style.dynamic_height and el.kind in ("label", "text-field", "number-field", "date-field"):
             text = _element_text(el, row)
             if text:
-                return painter.measure_text(text, el.style, el.style.width)
+                return _measure_text(el, painter, text, el.style.width)
         return 0.0
     height = el.style.height
     if el.style.dynamic_height and el.kind in ("label", "text-field", "number-field", "date-field"):
         text = _element_text(el, row)
         if text:
-            height = max(height, painter.measure_text(text, el.style, el.style.width))
+            height = max(height, _measure_text(el, painter, text, el.style.width))
     return height
+
+
+def _flow_children(band, painter: Painter, row: dict, measure_sub=None,
+                   width: Optional[float] = None) -> list:
+    """[(child, width, height)] of the visible children of a row/block band.
+
+    Both layouts place children in document order and ignore their x and y
+    (the Java engine's row and block layouts):
+
+    * row: left to right, each child as wide as its min-width;
+    * block: top to bottom, each child as wide as the band (its min-width
+      when that is wider, or when the band's width is unknown).
+
+    A percentage min-height cannot resolve against a band whose height is
+    itself the result of this layout, so such a text child takes its content
+    height (wrapped text + insets): a details row built from "100%" cells is
+    as tall as its tallest cell, and the cells then fill that height.
+    `band` is a Band or a band Element (both have .style and .elements).
+    """
+    inner_w = _inner_width(band.style, width or band.style.width)
+    placed = []
+    for child in band.elements:
+        child = _row_styled(child, row)
+        if not child.style.visible:
+            continue  # invisible children take no space (Java default)
+        if band.style.layout == "block" and inner_w:
+            child_w = max(child.style.width, inner_w)
+        else:
+            child_w = child.style.width
+        if child.style.height_pct is not None and child.kind in _TEXT_KINDS:
+            text = _element_text(child, row)
+            if text:
+                child_h = _measure_text(child, painter, text, child_w)
+            else:
+                child_h = _side_inset(child.style, "top") + _side_inset(child.style, "bottom")
+        else:
+            child_h = _element_height(child, painter, row, measure_sub)
+        placed.append((child, child_w, child_h))
+    return placed
 
 
 def _paint_band(band: Band, painter: Painter, origin_x: float, origin_y: float, row: dict,
@@ -318,6 +385,10 @@ def _paint_band(band: Band, painter: Painter, origin_x: float, origin_y: float, 
     band_box = (origin_x + band.style.x, origin_y, band.style.width, band_h)
     if band.style.width:
         painter.draw_borders(band_box, band.style)
+    if band.style.layout in _FLOW_LAYOUTS:
+        _paint_flow_children(band, painter, origin_x + band.style.x, origin_y,
+                             band.style.width or avail_w, band_h, row, emit_sub)
+        return band_h
 
     cx = origin_x + band.style.x + _side_inset(band.style, "left")
     cy = origin_y + _side_inset(band.style, "top")
@@ -338,21 +409,43 @@ def _natural_width(el: Element, painter: Painter, row: dict) -> float:
     if el.style.width or el.kind not in ("label", "text-field", "number-field", "date-field"):
         return el.style.width
     font, size = painter._font(el.style)
-    return (pdfmetrics.stringWidth(_element_text(el, row), font, size)
+    text = _element_text(el, row)
+    if _is_html(el):
+        text = plain_text(text).replace("\n", " ")
+    return (pdfmetrics.stringWidth(text, font, size)
             + _side_inset(el.style, "left") + _side_inset(el.style, "right"))
 
 
 def _paint_flow_children(el: Element, painter: Painter, x: float, y: float, width: float,
                         band_h: float, row: dict, emit_sub=None) -> None:
-    """Children of a row/inline band sit side by side, left to right, their
-    own x ignored.
+    """Children of a row/inline/block band are placed in order, their own x
+    ignored.
 
-    layout="row": each child takes its min-width, from the band's left edge
-    (ap_voucher.prpt's journal-line column captions).
+    layout="row": side by side, each child takes its min-width, from the
+    band's left edge (ap_voucher.prpt's journal-line column captions); y is
+    ignored and a percentage height fills the row.
+    layout="block": stacked top to bottom at the band's full width, y
+    ignored (see _flow_children).
     layout="inline": each child is as wide as its content and the line is
     placed by the band's alignment (ap_voucher.prpt: "Bill Total : Php " +
     the amount, right-aligned).
     """
+    if el.style.layout in _FLOW_LAYOUTS:
+        cx = x + _side_inset(el.style, "left")
+        cy = y + _side_inset(el.style, "top")
+        inner_h = band_h - _side_inset(el.style, "top") - _side_inset(el.style, "bottom")
+        for child, child_w, child_h in _flow_children(el, painter, row, emit_sub, width):
+            placed = copy.copy(child)
+            placed.style = copy.copy(child.style)
+            placed.style.x, placed.style.y, placed.style.width = 0.0, 0.0, child_w
+            placed.style.width_pct = None
+            if el.style.layout == "row":
+                _paint_element(placed, painter, cx, cy, inner_h, row, emit_sub)
+                cx += child_w
+            else:
+                _paint_element(placed, painter, cx, cy, child_h, row, emit_sub, child_w)
+                cy += child_h
+        return
     children = [c for c in (_row_styled(c, row) for c in el.elements) if c.style.visible]
     inline = el.style.layout == "inline"
     widths = [_natural_width(c, painter, row) if inline else c.style.width for c in children]
@@ -391,7 +484,7 @@ def _paint_element(el: Element, painter: Painter, origin_x: float, origin_y: flo
         box = (x, y, width, nested_h)
         painter.fill_background(box, el.style)
         painter.draw_borders(box, el.style)
-        if el.style.layout in ("inline", "row"):
+        if el.style.layout in ("inline", "row", "block"):
             _paint_flow_children(el, painter, x, y, width, nested_h, row, emit_sub)
             return
         cx = x + _side_inset(el.style, "left")
@@ -437,7 +530,10 @@ def _paint_element(el: Element, painter: Painter, origin_x: float, origin_y: flo
 
     # label / text-field / number-field / date-field
     painter.draw_borders(box, el.style)
-    painter.draw_text(box, _element_text(el, row), el.style)
+    if _is_html(el):
+        painter.draw_rich(box, _element_text(el, row), el.style)
+    else:
+        painter.draw_text(box, _element_text(el, row), el.style)
 
 
 class _Flow:
