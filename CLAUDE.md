@@ -4,8 +4,8 @@
 
 `pentaho_reports`: render Pentaho Report Designer `.prpt` files to PDF **inside Odoo
 with a pure-Python engine** — no Java, no Tomcat, no external report server, so it runs
-anywhere Odoo runs, including Odoo.sh. Shipped as nine self-contained per-version
-folders `v11/pentaho_reports` … `v19/pentaho_reports` sharing one canonical engine.
+anywhere Odoo runs, including Odoo.sh. Shipped as ten self-contained per-version
+folders `v11/pentaho_reports` … `v20/pentaho_reports` sharing one canonical engine.
 
 ## Layout
 
@@ -31,17 +31,21 @@ folders `v11/pentaho_reports` … `v19/pentaho_reports` sharing one canonical en
    no `list[str]` in evaluated annotations. v11's glue must also be 3.6-clean.
 3. **Glue comes in three families** (full table in `docs/ARCHITECTURE.md`):
 
-| | A: v11–v14 (legacy web client) | B: v15–v16 (OWL) | C: v17–v19 (OWL + py-expr views) |
+| | A: v11–v14 (legacy web client) | B: v15–v16 (OWL) | C: v17–v20 (OWL + py-expr views) |
 |---|---|---|---|
 | JS | `action_manager.js`, `odoo.define` + include (`report.report` on 11, `ActionManager` on 12–14) | `action_service.js`, `@odoo-module` + `registry.category("ir.actions.report handlers")` | same as B |
 | assets | XML `views/assets.xml` (`web.assets_backend`) | manifest `'assets'` | manifest `'assets'` |
 | view attrs | `attrs=` | `attrs=` | python expressions |
-| preview route | `type='json'` | `type='json'` | `'json'` (17–18) / **`'jsonrpc'` (19)** |
+| preview route | `type='json'` | `type='json'` | `'json'` (17–18) / **`'jsonrpc'` (19–20)** |
 | dispatch alias | `render_pentaho(res_ids)` (11–13) / `_render_pentaho(res_ids)` (14) | `_render_pentaho(res_ids)` (15) / `(report_ref, res_ids)` (16) | `_render_pentaho(report_ref, res_ids)` |
 | create | `@api.model` `create(vals)` on 11; `@api.model_create_multi` 12+ | model_create_multi | model_create_multi |
 | `selection_add` `ondelete` | absent 11–13, required 14 | required | required |
 | notification | `do_notify`/`do_warn` (11–12), `displayNotification` (13–14) | `services.notification` | `services.notification` |
 | error idiom | jQuery Deferred `(error, event)` + `preventDefault` (11–12); Promise `.catch` + `errorMessage()` (13–14) | OWL handler | OWL handler |
+
+v20 differs from v19 in two Odoo 20 API changes only: `content_disposition` is imported from
+`odoo.http.stream` (`odoo.http` became a package), and Binary fields hold a `BinaryValue` —
+write a base64 `str` (never `bytes`), read `record.pentaho_file.content`.
 
 Every version also has the shared core: `render_report(report_id, res_ids, data)` →
 `_render_pentaho_report(res_ids, data=None)` → `NativeRenderer(self._pentaho_execute_query)`
@@ -58,15 +62,15 @@ text and ink before changing the engine (see `docs/LESSONS.md`, 2026-09-17).
 - One Odoo: `tools/odoo_install_test.sh NN` — installs into throwaway DB `pentaho_test_vNN`
   (created `createdb -O odooNN`, always dropped), runs the module tests, scans the log.
 - Everything: `tools/test_matrix.sh` — the acceptance run (drift → compileall per venv →
-  engine matrix → nine installs). All 21 rows must PASS.
+  engine matrix → ten installs). All 23 rows must PASS.
 - Assumed local paths: `/Volumes/Workspace/Development/OdooWorkbench/odooNN/{odoo,venv}`,
-  Postgres roles `odoo11`…`odoo19` (trust, no CREATEDB), ports 180NN free.
+  Postgres roles `odoo11`…`odoo20` (trust, no CREATEDB), ports 180NN free.
 
 ## How to change things
 
 - **Engine change:** edit `engine/native/` → pytest → `tools/sync_native.py` →
   `tools/check_drift.py` → `tools/test_matrix.sh`.
-- **Glue change:** edit the family's reference first — v19 for 17–19, v16 for 15–16,
+- **Glue change:** edit the family's reference first — v19 for 17–20, v16 for 15–16,
   v14 for 12–14, v11 alone — then replay to the siblings and re-run each sibling's
   `tools/odoo_install_test.sh NN`. Family differences are deliberate; check the table
   before assuming a sibling is identical.

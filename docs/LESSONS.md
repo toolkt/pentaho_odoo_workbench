@@ -134,3 +134,30 @@ Each: **symptom → cause → fix → where it lives**.
   client tools aren't on a non-login shell's PATH → prefix
   `/Applications/Postgres.app/Contents/Versions/latest/bin` before running
   `tools/test_matrix.sh`.
+
+## 2026-11-30 — Odoo 20
+
+- **v19 copy on Odoo 20: `Couldn't load module pentaho_reports`, 0 test lines** →
+  `odoo/http.py` became the `odoo/http/` package and no longer re-exports
+  `content_disposition` (`ImportError`) → `from odoo.http.stream import
+  content_disposition` → `v20/…/controllers/main.py`.
+
+- **Odoo 20: every `TestPentahoRender` test errors in `setUp`, "use BinaryValue instead
+  of bytes"** → Binary fields now hold a `BinaryValue`; a write accepts a base64 `str`,
+  a `BinaryValue` or `{filename, content}`, never `bytes` → write a base64 `str` (tests,
+  `_read_file_from_addons`) → `v20/…/models/ir_actions_report.py`, `tests/test_render.py`.
+
+- **Odoo 20 read side: `base64.b64decode(record.pentaho_file)` does not fail** →
+  `BinaryValue` implements `__buffer__` (raw bytes), so `b64decode` happily "decodes" the
+  zip itself into garbage → read `record.pentaho_file.content` →
+  `_pentaho_prpt_content`. Grep the glue for `b64decode(` on field values when a
+  version changes field types.
+
+- **Migrations folder still `19.0.2.0.0` after `git mv -k … || mv …`** → the copied
+  folder is untracked; `git mv -k` skips it silently and exits 0, so the `mv` fallback
+  never runs → use plain `mv` for paths inside a fresh copy; check
+  `git show --name-only` before committing.
+
+- **`python -m pytest`: `python: command not found`** → no unversioned `python` on the
+  Mac's PATH, and Homebrew's `python3` has no reportlab → run the engine suite with an
+  Odoo venv's interpreter (the odoo20 venv has pytest, pypdf and reportlab 4.1.0).

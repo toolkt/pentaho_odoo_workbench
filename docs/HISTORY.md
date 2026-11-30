@@ -36,6 +36,15 @@
   to 100% text parity; they were handed back here to engine + all nine glue folders.
   Corpus render-OK unchanged at 1582/1639; acceptance matrix re-run.
 
+- **2026-11-30 — Odoo 20** (`build-log/reports/2026-11-30-odoo-20.md`): the playbook
+  (`ADDING-A-VERSION.md`) run end to end on branch `feat/odoo-20`. A survey of the
+  local odoo20 tree, appended as the "Odoo 20" section of the API survey, found the
+  handler registry, views, routes and dispatch unchanged and two API changes that
+  forced glue edits: `odoo.http` became a package (`content_disposition` moved to
+  `odoo.http.stream`), and Binary fields now hold a `BinaryValue` (write a base64
+  `str`, read `.content`). `v20/pentaho_reports` = v19 + those two fixes + one new
+  test; tooling extended to 11–20 (23 matrix rows).
+
 ## How it was built
 
 Brainstorm → spec → plan → task-by-task execution with an independent review per

@@ -18,3 +18,6 @@ per-version Odoo API facts (file:line evidence) are
 - `reports/2026-09-17-nextasia-java-parity.md` — the Java-server parity fixes found in
   the NextAsia Land production benchmark, handed back to the engine and all nine
   folders, with the corpus sweep and the 21/21 acceptance matrix.
+
+- `reports/2026-11-30-odoo-20.md` — adding Odoo 20: the survey-predicted failures on the
+  plain v19 copy, the two v20 fixes, and the 23/23 acceptance matrix.

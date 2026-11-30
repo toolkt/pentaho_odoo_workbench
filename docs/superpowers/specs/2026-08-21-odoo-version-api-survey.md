@@ -1787,3 +1787,153 @@ On ir.actions.actions (odoo/addons/base/models/ir_actions.py:73-78): `binding_mo
 ### Other port tripwires
 
 1) Custom ir.actions.report columns are invisible to the JS handler unless you override `_get_readable_fields` (odoo/addons/base/models/ir_actions_report.py:212-222; stripped by addons/web/controllers/utils.py:23-46 which also logs a warning about 'custom properties'). 2) `ir.actions.report.groups_id` is now `group_ids` (:181). 3) The stock `/report/download` controller returns None (empty 200) for non-qweb types (addons/web/controllers/report.py:107-137) and `/report/pdf|html|text/<name>` call `_render_qweb_*` directly (:38-48) — your own `/pentaho/download` & `/pentaho/print` routes are mandatory. 4) `_render_pentaho` must return a `(bytes, 'pdf')` tuple so `_render()` (:1144-1150) and mail.template (addons/mail/models/mail_template.py:368-374) work. 5) The `report_file` field is not required (:180), `report_name` is (:179) — a Pentaho report still needs a unique report_name since `_get_report_from_name` is used by core routes. 6) The http layer picks the dispatcher from the request Content-Type and returns 415 on mismatch (odoo/http.py:2165-2182); `request.jsonrequest` is gone (use `request.get_json_data()` :1981 or `request.dispatcher.jsonrequest`). `readonly=True` on routes is available (http.py:768-770) and `@api.readonly` exists for model methods (odoo/orm/decorators.py:341-350) — do not mark render_report readonly if it writes attachments. 7) The list view tag is `<list>` (ir_actions_views.xml:116) — an inherited list/tree view using `<tree>` xpaths will not match. 8) `odoo.api` is a package (odoo/api/__init__.py) and fields live in odoo/orm/*; `from odoo import api, fields, models, _` still works. 9) `self.env.user.has_group` now requires a single user (ensure_one, res_users.py:1073). 10) Binary fields default to attachment storage and `/web/action/load` uses bin_size=True for report actions. 11) Views: `<field ... groups=...>` and `invisible=` python expressions only; `attrs`/`states` raise at install (ir_ui_view.py:492-497). 12) JS: no `web.core`, `web.session`, `session.get_file`, `framework.blockUI`, `crash_manager`; imports are `@web/core/registry`, `@web/core/network/rpc` (`rpc(url, params, settings)` rpc.js:93), `@web/core/network/download`, `@web/core/l10n/translation` (`_t`), `@web/core/user` (`user.context`), `@web/core/browser/browser`; ORM via `env.services.orm.call(model, method, args, kwargs)` (addons/web/static/src/core/orm_service.js:126-141). Test bundles: `web.assets_unit_tests` (hoot) / `web.assets_tests` (tours) per ../enterprise/iot/__manifest__.py:32-40. 13) `--without-demo` is now the default (config.py:235-236), so tests relying on demo data must be run with demo enabled explicitly. 14) Chrome-based `browser_js`/`start_tour` helpers exist on HttpCase (:2466, :2571) if you want to assert the handler end-to-end.
+
+---
+
+## Odoo 20
+
+*Surveyed 2026-11-30 (appended to this 2026-08-21 survey when `v20/pentaho_reports` was added; see `docs/ADDING-A-VERSION.md`).* Source tree `/Volumes/Workspace/Development/OdooWorkbench/odoo20/odoo` (release.py 20.0 FINAL, not a git checkout), venv Python 3.12.12 · reportlab 4.1.0 · Pillow 10.2.0 · psycopg2 2.9.12. Paths below are relative to that tree; `odoo/…` means the inner `odoo/odoo` package. Every item is compared to the Odoo 19 section above — **Δ** marks a difference, and **Δ glue** marks one that forced a change in `v20/pentaho_reports`.
+
+### Δ vs 19 — summary
+
+1. **Δ glue — `content_disposition` is no longer importable from `odoo.http`.** `odoo/http.py` became the package `odoo/http/` (`__init__.py`, `dispatcher.py`, `requestlib.py`, `routing_map.py`, `stream.py`, …). `odoo/http/__init__.py:1-21` exports `request`, `Response`, `Controller`, `route` and the submodules, but not `content_disposition`, which lives at `odoo/http/stream.py:34`. Core imports it as `from odoo.http.stream import content_disposition` (addons/web/controllers/export.py:17, addons/mail/controllers/attachment.py:13). Verified at runtime: `from odoo.http import content_disposition` raises `ImportError`, and the unmodified v19 copy fails to load ("Couldn't load module pentaho_reports").
+2. **Δ glue — Binary fields hold `BinaryValue`, not base64 bytes.** `odoo/orm/fields_binary.py:27` `class Binary(Field[BinaryValue])`. On write, `convert_to_cache` (:84-112) accepts a `BinaryValue`, a base64 `str` (decoded, :88-91) or a `{filename, content}` dict (:92-103), and raises `TypeError('…: use BinaryValue instead of bytes')` for `bytes` (:108-112; the only exception is the `raw` field). On read, `record.field` gives a `BinaryValue` (`convert_to_record` :130-131, `EMPTY_BINARY` when unset). `BinaryValue` is defined at `odoo/tools/binary.py:9-108`: `.content` is the raw bytes, `.to_base64()` returns a str, `__buffer__` exposes the raw bytes, and `__bool__` is false only on an empty `BinaryBytes`. `convert_to_read` (:136-148) returns `{'filename', 'content': <base64>, 'size'}` instead of a base64 string. Consequences for the glue: (a) writing `base64.b64encode(...)` bytes raises; (b) the v19 read `base64.b64decode(self.pentaho_file)` does **not** raise, because `b64decode` accepts the buffer and decodes the raw zip bytes as if they were base64, which garbles the content silently. XML data: `type="base64"` is deprecated in favour of `type="bytes"` (odoo/tools/convert.py:139-145).
+3. **Δ (no glue change) — the web client's action service moved.** `addons/web/static/src/webclient/actions/action_service.js` no longer exists. The dispatcher is `_executeReportAction` in `webclient/actions/action_plugin.js:1429-1493` (reached from `case "ir.actions.report"` at :1566-1567). The `registry.category("ir.actions.report handlers")` loop (:1430-1442) and its `(action, options, env)` contract are unchanged. Odoo 20 is mid-migration to owl3 "plugins": the `ui`, `notification`, `orm` and `action` services are now plugin shims, each marked "@todo owl3 migration — temporary" (core/ui/ui_plugin.js:209-250, core/notifications/notification_plugin.js:88-101, core/orm_plugin.js:413-433, action_plugin.js:2004-2017). `env.services.*` therefore still works in a handler, and core's own `printer` handler reads `{ services }` from the env (addons/printer/static/src/print_action_handler.js:105-128). Expect these shims to go in a later version.
+4. **Δ (no glue change) — pluggable PDF engines.** `report_type` may now be `qweb-pdf-<engine>`. base_report_wkhtmltox adds `('qweb-pdf-wkhtmltopdf', …)` with `ondelete 'set qweb-pdf'` (addons/base_report_wkhtmltox/models/ir_actions_report.py:130-133), and base_report_paper_muncher adds `qweb-pdf-paper-muncher` (:24-25). Engine resolution is in `_get_pdf_engine` (odoo/addons/base/models/ir_actions_report.py:788-800). The JS (`action_plugin.js:1445-1452`), `/report/download` (addons/web/controllers/report.py:113-114) and mail.template (addons/mail/models/mail_template.py:372) all test `startswith('qweb-pdf')`, so `'pentaho'` still falls through to the generic `_render()` / handler path exactly as in 19.
+5. **Δ (no glue change) — `/web/action/load` no longer sets `bin_size=True` for report actions** (addons/web/controllers/action.py:22-48; 19 had `if action_type == 'ir.actions.report': request.update_context(bin_size=True)`). `read()` of a Pentaho report action therefore loads the full `.prpt` content before `clean_action` (addons/web/controllers/utils.py:40-63) strips the non-readable `pentaho_*` fields. This costs some performance but nothing breaks. `get_bindings` (odoo/addons/base/models/ir_actions.py:142-203) reads only name/binding_view_types/group_ids/domain and is unaffected.
+6. **Δ (no glue change) — `TestCursor` is now a `Cursor` subclass** whose `_cnx` is a `MockedPsycoConnection` (odoo/tests/test_cursor.py:18-46, 110-159). `cr._cnx` is therefore non-None under HttpCase, and `cnx.cursor()` reaches the real psycopg2 connection through `MockedPsycoConnection.__getattr__` (:158-159). `_pentaho_execute_query`'s side cursor keeps working (the module tests' `test_report_queries_keep_numeric_scale` passes); the `_cursor` unwrap branch is simply not taken.
+7. Python floor **3.12** (Δ from 3.10), and `MAX_PY_VERSION = (3, 14)` is new.
+
+### Python floor
+
+python_requires='>=3.12' — setup.py:69 builds it from MIN_PY_VERSION; odoo/release.py:39 `MIN_PY_VERSION = (3, 12)`, :40 `MAX_PY_VERSION = (3, 14)`; odoo/release.py:15 `version_info = (20, 0, 0, FINAL, 0, '')`. Local venv: Python 3.12.12, reportlab 4.1.0. That is the same (Python, reportlab) pair as the odoo18/odoo19 venvs, already the `py312-rl410` combo in tools/engine_matrix.sh. The engine floor stays 3.6 (engine/native/COMPAT.md); v20 glue may use 3.12 syntax but copies v19's.
+
+### Report-action JS: mechanism
+
+Same registry as 19, in a new file: `_executeReportAction(action, options)` at addons/web/static/src/webclient/actions/action_plugin.js:1429. It loops `registry.category("ir.actions.report handlers").getAll()` (:1430-1442), calling `await scope.run(() => handler(action, options, env))`. A truthy result stops processing, after which the core handles `close_on_report_download`/`onClose` (:1434-1440). Otherwise `qweb-html` goes to the client action (:1443-1444), `qweb-pdf*`/`qweb-text` to `downloadReport` with an optional engine name (:1445-1487), and anything else gets `console.error("The ActionManager can't handle reports of type …")` (:1488-1492). Handler type: `@types/registries/registries.d.ts:79` `(action, options, env) => void | boolean | Promise<…>`, registered at :102.
+
+### Report-action JS: how to intercept a custom report_type
+
+Unchanged from 19: add a function to `registry.category("ir.actions.report handlers")` that returns `true` for `action.report_type === "pentaho"`. The handler's `env.services.{ui,orm,notification,action}` are the owl3-migration shims listed in the summary (item 3). v19's `static/src/js/action_service.js` was copied unchanged. Verified that it transpiles: a v20 `web.assets_backend` bundle built in an `odoo-bin shell` contains `odoo.define('@pentaho_reports/js/action_service', ['@web/core/registry', '@web/core/network/download', '@web/core/l10n/translation'], …)` with the handler registration, and the bundle compiles. A live Print click in a browser was not run.
+
+### Download helper
+
+`download(options)` — addons/web/static/src/core/network/download.js:496-523; still POSTs FormData plus `token=dummy-because-api-expects-one` (:515) and `csrf_token` (:516-518). `configureBlobDownloadXHR` reads the Content-Disposition filename (:539-551). The core report path is `downloadReport(rpc, action, type, userContext, engineName)` (webclient/actions/reports/utils.js:62-86, posting to `/report/download`).
+
+### Block UI
+
+`env.services.ui.block(data?)` / `unblock()` — UIPlugin at addons/web/static/src/core/ui/ui_plugin.js:162-182 (ref-counted with a warning on underflow), exposed as the `ui` service at :217-250.
+
+### Notification
+
+`env.services.notification.add(message, options)` — addons/web/static/src/core/notifications/notification_plugin.js:54. Options schema (:8-19): type warning|danger|success|info, title, sticky, … . Service shim at :95-101.
+
+### ES module (`/** @odoo-module **/`) supported
+
+True — odoo/tools/js_transpiler.py:691-718 (same rule as 19: anything under `/<addon>/static/src` is transpiled; `@odoo-module ignore` opts out). `print_min.js` is transpiled as in 19.
+
+### Assets
+
+Manifest `'assets'` key only — odoo/modules/module.py:68 `'assets': {}` in `_DEFAULT_MANIFEST`; odoo/addons/base/models/ir_asset.py:182 reads `Manifest.for_addon(addon)…['assets'].get(bundle, ())`; addons/web/__manifest__.py:46 defines `web.assets_backend`. Manifest version must start with `20.0.` or be ≤3 parts (odoo/modules/module.py:579-607), otherwise the module is made non-installable (:500-501).
+
+### Views: conditional attribute syntax
+
+Python expressions only, as in 17-19 — `VIEW_MODIFIERS = ('column_invisible', 'invisible', 'readonly', 'required')` at odoo/addons/base/models/ir_ui_view.py:34; `attrs`/`states` still rejected (:508 'Since 17.0, the "attrs" and "states" attributes are no longer used.').
+
+### Views: report form xmlid
+
+base.act_report_xml_view — odoo/addons/base/views/ir_actions_views.xml:57-145. It contains `<field name="report_type"/>` at :92, inside the inner `<group>` (:89, next to model_id and paperformat_id), so `<field name="report_type" position="after">` anchors. The field's label is now "Format" (ir_actions_report.py:53). Notebook pages are `security` (:97), `advanced` (:105) and a new `explanation` "Notes" page (:136). The list view base.act_report_xml_view_tree (:146-157) uses `<list>`.
+
+`report_type` field present in form: True
+
+### Views: report search xmlid
+
+base.act_report_xml_search_view — odoo/addons/base/views/ir_actions_views.xml:158-177. Its root is `<search string="Report Xml">`, so `<search position="inside">` works. New quick filters PDF/HTML/Text (:167-169) and a group-by `<group>` (:170-174).
+
+### Routes: JSON route type
+
+'jsonrpc' — odoo/http/routing_map.py:140 docstring ("either 'jsonrpc' or 'http'"); dispatchers in odoo/http/dispatcher.py: HttpDispatcher `routing_type = 'http'` :227, JsonRPCDispatcher `'jsonrpc'` :316, Json2Dispatcher `'json2'` :415; registry `_dispatchers` :139-149. Core: addons/web/controllers/action.py:22, report.py:161.
+
+### Routes: is type='json' still accepted
+
+Yes, still a deprecated alias with the same text as 19: odoo/http/routing_map.py:189-195 ("Since 19.0, @route(type='json') is a deprecated alias to @route(type='jsonrpc')"). The assert at :196-197 restricts the type to the registered dispatchers.
+
+### Routes: content_disposition
+
+**Δ** `from odoo.http.stream import content_disposition` — odoo/http/stream.py:34-49, `content_disposition(filename, disposition_type='attachment')` (attachment|inline, ValueError otherwise). Not re-exported by `odoo.http` (see summary item 1).
+
+### Routes: request.make_response
+
+`request.make_response(data, headers=None, cookies=None, status=200)` — odoo/http/requestlib.py:301-325 (cookies applied via `response.set_cookie`); `make_json_response` :327; `get_json_data` :298-299; `not_found` :351. For `type='http'` routes the wrapper calls `Response.load(result)` (routing_map.py:218-221). Params not in the endpoint signature are dropped with a warning (:213-216), so keep `**kw`. CSRF is checked on non-safe methods of http routes (dispatcher.py:246-261; `SAFE_HTTP_METHODS` :50).
+
+### Routes: JSON request shape
+
+Unchanged: JsonRPCDispatcher.dispatch (odoo/http/dispatcher.py:328-372) parses `get_json_data()` and sets `request.params = dict(jsonrequest.get('params', {}), **args)` (:368). Content-Type must be application/json or application/json-rpc (:317, :325-326); otherwise router.py:538-548 reports the request as incompatible with the route type.
+
+### ORM: create decorator
+
+`@api.model_create_multi` — odoo/orm/decorators.py:318-333 (re-exported by odoo/api/__init__.py:5-17); `@api.model` on a method named `create` is auto-upgraded (:283-284). Base pattern: odoo/addons/base/models/ir_actions.py:341-342.
+
+### ORM: selection_add / ondelete
+
+Required for required selections, as in 19 — odoo/orm/fields_selection.py:133-141 (ValueError if a required field gets 'set null'), :147-170 for policy validation. `report_type` is required with default 'qweb-pdf' (ir_actions_report.py:49-53), so v19's `ondelete={'pentaho': 'set default'}` stays valid. Core does the same: wkhtmltox uses 'set qweb-pdf', paper_muncher uses 'set default'.
+
+### ORM: cr.savepoint()
+
+`def savepoint(self, flush: bool = True) -> Savepoint` — odoo/sql_db.py:308-317. NUMERIC→float cast still registered globally (`DECIMAL_TO_FLOAT_TYPE` :71-79), so the glue's Decimal side cursor is still needed. Normal cursors keep `self._cnx = cnx` (:283) and `self._obj = cnx.cursor()` (:284). For TestCursor see summary item 6.
+
+### ORM: config['addons_path'] type
+
+list — odoo/tools/config.py:267 (`type='addons_path'`), `_check_addons_path` :887-900 returns a list. Verified at runtime: `type(config['addons_path'])` is `list`.
+
+### ORM: has_group
+
+`self.env.user.has_group('module.xml_id')` — odoo/addons/base/models/res_users.py:1195-1212 (ensure_one; AccessError if a non-internal user asks about someone else); `has_groups` :1163; `_has_group` :1214.
+
+### ORM: res.users.share
+
+Yes — odoo/addons/base/models/res_users.py:223. User groups field is `group_ids` (:251) as in 19, plus `all_group_ids` (:252); the tests' `group_ids`/`groups_id` detector picks `group_ids`.
+
+### ORM: _() usage
+
+`from odoo import _` — odoo/init.py:45-49; `_ = get_text_alias` at odoo/tools/translate.py:1236 (`get_text_alias(source, /, *args, **kwargs)` :1135-1139, args/kwargs not mixed). `_('…%s') % x` still works (plain str %).
+
+### Report model: name
+
+ir.actions.report — odoo/addons/base/models/ir_actions_report.py:37-42 (`_table = 'ir_act_report_xml'`, `_inherit = ['ir.actions.actions']`, `_allow_sudo_commands = False`).
+
+### Report model: report_type values
+
+`[('qweb-html', 'HTML'), ('qweb-pdf', 'PDF'), ('qweb-text', 'Text')]`, required, default 'qweb-pdf', string "Format" — odoo/addons/base/models/ir_actions_report.py:49-57. Engine modules add `qweb-pdf-<engine>` values (summary item 4). New field `save_as_attachment` (:65). `group_ids` (:59) as in 19.
+
+### Report model: render dispatch
+
+Unchanged: `@api.model def _render(self, report_ref, res_ids, data=None)` — odoo/addons/base/models/ir_actions_report.py:854-861 → `getattr(self, '_render_' + report_type.replace('-', '_'))(report_ref, res_ids, data=data)`. `_render_qweb_pdf(report_ref, res_ids=None, data=None)` :677 returns `pdf_content, 'pdf'` (:745); `_render_qweb_text` :748, `_render_qweb_html` :757. `report_action` :863-894. `_get_report` :291-316, `_get_report_from_name` :281-289. mail.template still calls `_render()` for non-qweb types and unpacks `(content, format)` (addons/mail/models/mail_template.py:372-378).
+
+### Report model: Binary attachment default
+
+**Δ** Still `attachment = True` (odoo/orm/fields_binary.py:36), but the value type changed — see summary item 2. `_get_readable_fields` (ir_actions_report.py:118-128) is the same set as 19, and the base set is at odoo/addons/base/models/ir_actions.py:228-240.
+
+### Report model: Print-menu binding
+
+Unchanged — odoo/addons/base/models/ir_actions.py:75-80 (binding_model_id, binding_type, binding_view_types); `get_bindings` :142-164 / `_get_bindings` :168-203; `create_action`/`unlink_action` at ir_actions_report.py:137-148.
+
+### Tests: TransactionCase conventions
+
+`TransactionCase` — odoo/tests/common.py:1305; `SavepointCase` absent. `tagged` at :3137-3159: classes default to {'standard', 'post_install'}, and a class tagged both or neither at/post_install gets a warning (:3154-3157). `@tagged('post_install', '-at_install')` as in 19.
+
+### Tests: HttpCase
+
+`HttpCase(TransactionCase)` — odoo/tests/common.py:2603. `setUp` creates `self.opener = Opener(self)` (:2641). `Opener.request` (:2518-2537) wraps every request in `allow_requests()`, which sets a fresh `test_request_key` cookie (:2671-2697, set at :2690; `TEST_CURSOR_COOKIE_NAME` :114). After `cookies.clear()` the next request therefore still carries the key, as in 19. Other helpers: `authenticate(user, password, *, browser=None, session_extra=())` :2783 (replaces `self.opener`, :2840-2841); `url_open` :2733-2741; `make_jsonrpc_request` :3029-3050. Requests without the key get BadRequest (:1150-1179).
+
+### Tests: tagged
+
+`from odoo.tests import tagged` — odoo/tests/common.py:3137.
+
+### Tests: run command
+
+`odoo-bin -d <db> -i pentaho_reports --test-enable --test-tags /pentaho_reports --stop-after-init`. Options are in odoo/tools/config.py: `-i` :250, `--test-enable` :317, `-t/--test-tags` :319-339, `--stop-after-init` :467, `--http-port` :291, `--gevent-port` :293, `--log-level` choices including `test` :371-374, `-r/--db_user` :406, `--db_host` :412. `--without-demo` is the default (:256-260); `--without-demo=all` logs "since 19.0, invalid boolean value: 'all', assume True" (:955-960), harmless and identical to 19. `set_limit_memory_hard()` is Linux-only (odoo/service/server.py:72-73), so no `--limit-memory-hard` flag is needed on macOS. tools/odoo_install_test.sh therefore needs no new flag for 20.
+
+### Other port tripwires
+
+1) `odoo.http` is a package. Import `request`/`route`/`Controller` from `odoo.http`, and other helpers from their submodule (`odoo.http.stream` for `content_disposition`/`Stream`). 2) Binary fields: write a base64 `str` or a `BinaryValue`, read `.content`; never `base64.b64decode(record.binary_field)`. 3) `ir.attachment.datas` is gone ("Use raw, datas has beeen removed", odoo/addons/base/models/ir_attachment.py:535); attachments expose `raw` (BinaryValue) and `db_datas` (:616-617). 4) The JS services are owl3-migration shims (summary item 3). 5) `report_type` starting with `qweb-pdf-` is a PDF engine variant, not a separate report kind. 6) A v19-era manifest version (`19.0.x`) makes the module non-installable on 20 (module.py:500-501).
