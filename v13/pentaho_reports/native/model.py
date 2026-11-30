@@ -77,10 +77,11 @@ class Style(_Record):
         ("bg_color", None, False),        # raw color string, e.g. "#c9c98b" or "light_gray"
         ("visible", True, False),         # common-styles visible="false" → not drawn, no space
         ("layout", None, False),          # band-styles layout: canvas | inline | row | block
+        ("line_height", None, False),     # text-styles line-height: minimum line advance (pt)
     )
 
     # text-styles keys a band passes down to elements that don't set them
-    INHERITED_TEXT = ("font_face", "font_size", "bold", "italic", "underline")
+    INHERITED_TEXT = ("font_face", "font_size", "bold", "italic", "underline", "line_height")
 
 
 class Element(_Record):
@@ -96,6 +97,7 @@ class Element(_Record):
         ("subreport", None, False),       # kind == sub-report
         ("resource", None, False),        # kind == content (bytes)
         ("style_expressions", list, True),  # [(style-key, formula)] evaluated per row
+        ("rich_text", None, False),       # core:rich-text-type, e.g. "text/html"
     )
     _required = ("kind",)
 

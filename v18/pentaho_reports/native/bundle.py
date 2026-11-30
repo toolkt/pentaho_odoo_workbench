@@ -330,6 +330,7 @@ class PrptBundle:
         a = _attrs_by_local(node)
         el.field = a.get("field")
         el.fmt = a.get("format") or a.get("format-string")
+        el.rich_text = a.get("rich-text-type")
         if kind in ("simple-barcodes", "simple-barcode"):
             el.barcode_type = a.get("type")
         resource_type = None
@@ -483,6 +484,9 @@ class PrptBundle:
                     if attr in a:
                         setattr(style, attr, a[attr] == "true")
                         explicit.add(attr)
+                if a.get("line-height"):
+                    style.line_height = _to_float(a["line-height"]) or None
+                    explicit.add("line_height")
             elif pname == "band-styles":
                 style.layout = a.get("layout", style.layout)
             elif pname == "common-styles":

@@ -18,6 +18,7 @@ from .model import Band, BorderSide, Element, Group, UnsupportedFeature
 from .painter import Painter
 from .query import prepare_sql
 from .formats import format_text_value, format_value
+from .richtext import plain_text
 
 
 def _leaf_group(group: Group) -> Group:
@@ -232,6 +233,17 @@ def _element_text(el: Element, row: dict) -> str:
     return format_value(value, el.fmt)
 
 
+def _is_html(el: Element) -> bool:
+    return (el.rich_text or "").strip().lower() == "text/html"
+
+
+def _measure_text(el: Element, painter: Painter, text: str, width: float) -> float:
+    """Height of an element's text in a box `width` wide, insets included."""
+    if _is_html(el):
+        return painter.measure_rich(text, el.style, width)
+    return painter.measure_text(text, el.style, width)
+
+
 def _side_inset(style, side: str) -> float:
     """Content inset of one band side: padding + border width (Java box model)."""
     border = style.borders.get(side)
@@ -315,13 +327,13 @@ def _element_height(el: Element, painter: Painter, row: dict, measure_sub=None) 
         if el.style.dynamic_height and el.kind in ("label", "text-field", "number-field", "date-field"):
             text = _element_text(el, row)
             if text:
-                return painter.measure_text(text, el.style, el.style.width)
+                return _measure_text(el, painter, text, el.style.width)
         return 0.0
     height = el.style.height
     if el.style.dynamic_height and el.kind in ("label", "text-field", "number-field", "date-field"):
         text = _element_text(el, row)
         if text:
-            height = max(height, painter.measure_text(text, el.style, el.style.width))
+            height = max(height, _measure_text(el, painter, text, el.style.width))
     return height
 
 
@@ -355,7 +367,7 @@ def _flow_children(band, painter: Painter, row: dict, measure_sub=None,
         if child.style.height_pct is not None and child.kind in _TEXT_KINDS:
             text = _element_text(child, row)
             if text:
-                child_h = painter.measure_text(text, child.style, child_w)
+                child_h = _measure_text(child, painter, text, child_w)
             else:
                 child_h = _side_inset(child.style, "top") + _side_inset(child.style, "bottom")
         else:
@@ -397,7 +409,10 @@ def _natural_width(el: Element, painter: Painter, row: dict) -> float:
     if el.style.width or el.kind not in ("label", "text-field", "number-field", "date-field"):
         return el.style.width
     font, size = painter._font(el.style)
-    return (pdfmetrics.stringWidth(_element_text(el, row), font, size)
+    text = _element_text(el, row)
+    if _is_html(el):
+        text = plain_text(text).replace("\n", " ")
+    return (pdfmetrics.stringWidth(text, font, size)
             + _side_inset(el.style, "left") + _side_inset(el.style, "right"))
 
 
@@ -515,7 +530,10 @@ def _paint_element(el: Element, painter: Painter, origin_x: float, origin_y: flo
 
     # label / text-field / number-field / date-field
     painter.draw_borders(box, el.style)
-    painter.draw_text(box, _element_text(el, row), el.style)
+    if _is_html(el):
+        painter.draw_rich(box, _element_text(el, row), el.style)
+    else:
+        painter.draw_text(box, _element_text(el, row), el.style)
 
 
 class _Flow:
