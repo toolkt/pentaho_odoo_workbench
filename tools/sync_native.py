@@ -11,7 +11,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 ENGINE = REPO / "engine" / "native"
 FIXTURE = REPO / "fixtures" / "partner_list.prpt"
-VERSIONS = list(range(11, 20))
+VERSIONS = list(range(11, 21))
 IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache", ".DS_Store")
 
 

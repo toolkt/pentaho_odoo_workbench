@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-VERSIONS = list(range(11, 20))
+VERSIONS = list(range(11, 21))
 SKIP_PARTS = {"__pycache__", ".pytest_cache"}
 
 
