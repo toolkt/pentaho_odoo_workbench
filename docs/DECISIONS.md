@@ -303,3 +303,29 @@ same 4-tuple both modules give. The positional forms stay native because `(ids, 
 cannot be told apart from the web client's `(report_id, res_ids, data)` — *Cost if wrong:*
 a client calling `render_report(ids, data)` the Tomcat way still needs a code change.
 v11–v16 have no Tomcat `pentaho_reports` predecessor (their clients ran willowit's module).
+
+**Evaluate core attribute-expressions, datadefinition expressions and parameters as fields**
+— 2026-12-02 — twg (v19) printed wrong or missing values on BIR invoices, payslips, BIR
+2306, the SOA and the receiving report beside the Java server — *Alternatives:* a general
+OpenFormula engine; rewrite the client's reports without expressions — *Why:* the reports
+are the client's legal forms and are fixed; the forms they use are few. Supported: core
+`value`/`field` attribute-expressions (value wins; a field formula counts only when it names
+a column), formula `<expression>`s per row, `TotalGroupSumFunction` without a `group`
+property (whole (sub)report; 0 for no rows), `PageFunction`/`PageOfPagesFunction` (two
+layout passes when page-of-pages is present), report parameters in the data row, `SUM` and
+`IFNA`, `NULL = NULL` false; text colour (`color`, inherited from the band) and
+`null-value` — *Cost if wrong:* a function with a `group` property, or a
+formula outside the subset, still prints nothing or the static value (no error), so a report
+using one must be compared with Java before a client switches.
+
+**Layout rules taken from the Java server on twg's 29 reports** — 2026-12-02 — each pinned
+by a synthetic test and measured word by word against Java PDFs (`pdftotext -bbox`):
+alignment and vertical-alignment inherit like the font, also into sub-reports; a percentage
+`y` resolves against the parent band's height; HTML rich text is set at 12pt; an empty
+sub-report keeps its root min-height; the sub-report root's borders frame it at the width of
+its place; a percentage-height text cell in a canvas band takes its text height, dynamic or
+not — *Alternatives:* keep the 2026-11-30 canvas rule (only dynamic cells grow a band), which
+was a reading of the documentation, not of Java output — *Why:* the Java output is the
+reference (rule in CLAUDE.md); with these, 25 of 26 twg renders have no word more than 2pt
+from Java — *Cost if wrong:* a canvas band of non-dynamic `100%` cells is one text line taller
+than before; all fixtures and earlier client reports still pass the suite.

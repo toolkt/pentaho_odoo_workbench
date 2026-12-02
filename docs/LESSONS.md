@@ -206,3 +206,80 @@ Each: **symptom → cause → fix → where it lives**.
   v17–v20 read that form (`_pentaho_legacy_call`); grep a client for `render_report(` before
   switching it, and note callers that unpack three values: they were already broken on the
   Tomcat 18/19 module, which returns four.
+
+## 2026-12-02 — Java parity on a whole client (twg, 29 reports)
+
+Every twg Pentaho report was rendered with the same `.prpt` and data through the local Java
+server (`tomcat10/webapps/pentaho-reports-for-odoo`, XML-RPC `report.execute`) and natively,
+and the text compared with whitespace removed. Before this, the local check only asked
+"does it render"; five gaps showed up only beside Java.
+
+- **BIR invoice prints "Zero Rated", "VAT", "Exempt" stacked, and amounts in every tax
+  column** → the labels' text and the amounts come from `<attribute-expression
+  namespace=…/core name="value"|"field" formula="=IF([tax]=[tax_name3];…)">`, which were
+  skipped → evaluate core `value`/`field` expressions per row (`renderer._expression_value`).
+  The value formula's result is what prints (Java prints `0.00` for the false branch).
+
+- **A credit note's BIR invoice says "Zero-Rated Sales"** → `[tax]=[tax_name3]` with both
+  NULL was true natively, false in Java → `formula._equal(None, None)` is False.
+
+- **Payslip totals, BIR 2306 totals missing; SOA has no "Page 1 of 4"** → they are
+  datadefinition `<expression>`s (TotalGroupSumFunction, a `SUM(IFNA(…))` formula,
+  PageOfPagesFunction) printed by `field=` → `PrptBundle.expressions` +
+  `renderer._report_rows` (formulas per row, group sums over the whole (sub)report, 0 for
+  none) + `_Flow` page counter with a counting pass first.
+
+- **SOA's statement number (a report parameter) missing** → Java's data row carries the
+  report parameters beside the query columns → rows start from the parameters
+  (`_report_rows`, `_empty_row`); a column wins over a parameter of the same name.
+
+- **Receiving report prints no line items** → the line sub-report is written as a SIBLING
+  after the details' `<root-level-content>`, which was the only child read →
+  `bundle._with_section_subreports` (band, then the sub-reports, as a block).
+
+- **Serial-number BIR invoice misses five `0.00`** → `core:null-value="0.00"` prints for a
+  NULL field → `Element.null_value`.
+
+- **A box before "For inquiries" on the PHIC letter** → the label starts with U+FEFF; Java
+  draws nothing → `painter._drop_invisible` (zero-width characters).
+
+- **Payslip captions ("Earnings", "Amount") invisible in their black bars** → white text:
+  Report Designer writes the colour as `content-styles color="white"`; every text was painted
+  black → `Style.color` (parsed from content- and text-styles, inherited like the font) used by
+  `Painter.draw_text` and as the base colour of rich text.
+
+- **Text sits ~5pt off in its box (BIR invoices, delivery receipts)** → `alignment` and
+  `vertical-alignment` were read per element only; Java inherits them from the band like the
+  font → `Style.INHERITED_TEXT` includes align/valign (common-styles marked explicit).
+
+- **SAR page header 10pt low** → `y="10%"`: Java resolves a percentage y against the parent
+  band's height (0 when it has none); it was read as 10 points → `bundle._resolve_percent_y`.
+
+- **IAJW invoices' payment term 2pt too big, words drift up to 21pt** → a style-expression
+  `font-size = IF(LEN([term])>15;8;10)` → formula `LEN` and `<` `>` `<=` `>=`, and
+  `_row_styled` applies the `font-size` key.
+
+- **Payslip attendance lines 6.5pt high** → the band holding the sub-report sets
+  `vertical-alignment="middle"`; inheritance stopped at the sub-report → the sub-report's root
+  inherits from the sub-report element (`_inherit_text_styles(parent)`).
+
+- **Clearance/COE letter body ~8% narrower** → Java sets `rich-text-type="text/html"` text at
+  12pt whatever the element's font-size (probed on the Java server with the label at 8, 11 and
+  16pt: identical output) → `painter.RICH_TEXT_SIZE`.
+
+- **PHIC letter footer 20pt high** → an empty sub-report still takes its root style's
+  min-height (20) → emitter and measurer return `max(height, root min-height)`.
+
+- **Receiving report: "Remarks:" printed over the line item, table's side and bottom rules
+  missing** → the line cells are non-dynamic `min-height="100%"` in a canvas band, measured
+  as 0; and the sub-report's root borders were never drawn → a percentage-height text cell
+  takes its text height, dynamic or not (Java: the row is one line tall; this reverses the
+  untested 2026-11-30 canvas guess), and the root style's borders frame the sub-report at the
+  width it sits in (`emit_subreport(..., width)`). The local Java server prints a missing-glyph
+  box for that report's "Remarks:"/"Received by:" labels — a font problem of that Tomcat, not
+  a reference.
+
+- Still different: a text that is longer than its box — Java ends it with `..` (PHIC
+  letter's 14-character PEN prints `12-34567890 ..`), native wraps it to a second line.
+  Left as is: the existing rule "all wrapped lines render" came from other Java evidence;
+  settle it with a second Java case before changing either.

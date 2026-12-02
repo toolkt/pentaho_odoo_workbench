@@ -18,6 +18,19 @@ from reportlab.pdfbase import pdfmetrics
 from . import fonts, richtext
 from .model import Style
 
+# zero-width characters (BOM / zero-width no-break space, zero-width space and
+# joiners, word joiner): Java draws nothing for them, the base-14 fonts
+# have no glyph and reportlab would draw a box — e.g. a label Report Designer
+# saved starting with U+FEFF (twg's PHIC letter)
+_INVISIBLE = dict.fromkeys(map(ord, "\ufeff\u200b\u200c\u200d\u2060"))
+
+
+RICH_TEXT_SIZE = 12.0
+
+
+def _drop_invisible(text):
+    return text.translate(_INVISIBLE) if text else text
+
 _logger = logging.getLogger(__name__)
 
 
@@ -142,12 +155,14 @@ class Painter:
     # ── text ────────────────────────────────────────────────
 
     def measure_text(self, text: str, style: Style, width: float) -> float:
+        text = _drop_invisible(text)
         font, size = self._font(style)
         ins = _insets(style)
         lines = wrap_text(text, font, size, width - ins["left"] - ins["right"])
         return len(lines) * line_advance(size, style) + ins["top"] + ins["bottom"]
 
     def draw_text(self, box, text: str, style: Style) -> None:
+        text = _drop_invisible(text)
         if text is None or text == "":
             return
         x, y, w, h = box
@@ -166,7 +181,9 @@ class Painter:
         # above and below the glyphs
         asc = max_ascent(font, size) + (advance - size) / 2.0
         self.c.setFont(font, size)
-        self.c.setFillColorRGB(0, 0, 0)
+        rgb = parse_color(style.color) or (0, 0, 0)
+        self.c.setFillColorRGB(*rgb)
+        self.c.setStrokeColorRGB(*rgb)  # the underline
         align = style.align or "left"
         for i, line in enumerate(lines):
             pdf_y = self._pdf_y(top + asc + i * advance)
@@ -183,6 +200,8 @@ class Painter:
                 lw = pdfmetrics.stringWidth(line, font, size)
                 self.c.setLineWidth(max(0.5, size / 18.0))
                 self.c.line(line_x, pdf_y - 1.5, line_x + lw, pdf_y - 1.5)
+        self.c.setFillColorRGB(0, 0, 0)
+        self.c.setStrokeColorRGB(0, 0, 0)
 
     def _block_top(self, y: float, h: float, ins: Dict[str, float], block_h: float,
                    style: Style) -> float:
@@ -200,7 +219,10 @@ class Painter:
     # ── rich text (core:rich-text-type="text/html") ─────────
 
     def _rich_lines(self, html: str, style: Style, width: float):
-        size = style.font_size or fonts.DEFAULT_SIZE
+        # Java sets HTML text at 12pt whatever the element's font-size: twg's
+        # clearance letter, rendered by the Java server with the label at 8,
+        # 11 and 16pt, printed the same 12pt text each time
+        size = RICH_TEXT_SIZE
         base = richtext.Fmt(style.font_face, size, bool(style.bold), bool(style.italic),
                             bool(style.underline), False, None)
         ins = _insets(style)
@@ -238,7 +260,7 @@ class Painter:
             for text, fmt in line.fragments:
                 font = richtext.font_name(fmt)
                 tw = pdfmetrics.stringWidth(text, font, fmt.size)
-                rgb = parse_color(fmt.color) or (0, 0, 0)
+                rgb = parse_color(fmt.color) or parse_color(style.color) or (0, 0, 0)
                 text_obj.setFont(font, fmt.size)
                 text_obj.setFillColorRGB(*rgb)
                 text_obj.textOut(text)

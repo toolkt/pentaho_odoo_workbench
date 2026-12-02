@@ -199,8 +199,9 @@ def _painter():
 def test_dynamic_html_field_grows_by_its_laid_out_lines():
     row = {"line1": "<p>One.</p><br><p>Two.</p><font size=\"1\">small</font>"}
     band = PrptBundle.from_bytes(_report(_field("line1", h="0", dynamic=True))).report_header
-    # 11 + 11 (empty line) + 11 + 8 (the size-1 line)
-    assert _band_height(band, _painter(), row) == 41.0
+    # 12 + 12 (empty line) + 12 + 8 (the size-1 line): HTML text is set at
+    # 12pt whatever the element's font-size, as the Java server does
+    assert _band_height(band, _painter(), row) == 44.0
 
 
 def test_line_height_sets_a_minimum_line_pitch():

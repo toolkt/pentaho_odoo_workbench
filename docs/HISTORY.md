@@ -55,6 +55,16 @@
   each construct, every v11–v20 copy synced; all 9 fixtures and 19 other client reports
   render pixel-identically; acceptance matrix re-run.
 
+- **2026-12-02 — Java parity on a whole client (twg, 29 reports)**: each twg report was
+  rendered by the native engine and by the Java server (local Tomcat) from the same `.prpt`
+  and record, and compared character by character, then word by word by position
+  (`pdftotext -bbox`). Fixed: core attribute-expressions, datadefinition expressions
+  (formulas, TotalGroupSum, PageOfPages), parameters in the data row, `null-value`, text
+  colour, zero-width characters, sibling sub-reports, inherited alignment (into
+  sub-reports too), percentage y, font-size style-expressions, 12pt HTML text, sub-report
+  min-height and root borders, percentage-height cells. All 29 print Java's text; 25 of 26
+  renders have no word more than 2pt off (`LESSONS.md` 2026-12-02). Matrix 23/23.
+
 ## How it was built
 
 Brainstorm → spec → plan → task-by-task execution with an independent review per
