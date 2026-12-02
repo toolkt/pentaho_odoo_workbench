@@ -3,10 +3,11 @@
 Covers what the report bundles use for per-row styling, e.g.
 ``=IF(ISBLANK([ceo]); "none"; "solid")`` or ``=IF([payee]="";"false";"true")``:
 field references, string/number literals, ``=`` / ``<>`` comparison and the
-functions IF, ISBLANK, NOT, AND, OR, TRUE, FALSE. Anything else raises
+functions IF, ISBLANK, NOT, AND, OR, SUM, IFNA, TRUE, FALSE. Anything else raises
 FormulaError so the caller keeps the element's static style.
 """
 import re
+from decimal import Decimal
 
 _TOKEN = re.compile(r'\s*(?:(\[[^\]]*\])|("(?:[^"]|"")*")|(\d+(?:\.\d+)?)|(<>|[=();,])|([A-Za-z_][A-Za-z0-9_.]*))')
 
@@ -37,7 +38,25 @@ def _tokenize(text):
     return tokens
 
 
+def add_numbers(numbers):
+    """Sum ints, floats and Decimals; once a Decimal joins in the sum stays
+    Decimal (a float, e.g. the literal 0 of IFNA([x];0), by its repr), as
+    Java's BigDecimal arithmetic keeps a NUMERIC column's cents exact."""
+    total = 0
+    for n in numbers:
+        if isinstance(n, Decimal) and isinstance(total, float):
+            total = Decimal(repr(total))
+        elif isinstance(n, float) and isinstance(total, Decimal):
+            n = Decimal(repr(n))
+        total = total + n
+    return total
+
+
 def _equal(a, b):
+    # two NULL fields are not equal: Java prints a twg credit note's
+    # IF([tax]=[tax_name3];…) (both NULL) as the false branch
+    if a is None and b is None:
+        return False
     # Pentaho compares a NULL field against a string as the empty string
     if a is None and isinstance(b, str):
         a = ""
@@ -103,6 +122,14 @@ class _Parser(object):
             return all(args)
         if name == "OR" and args:
             return any(args)
+        if name == "SUM" and args:
+            # LibFormula's SUM skips blanks and text
+            numbers = [a for a in args
+                       if not isinstance(a, bool) and isinstance(a, (int, float, Decimal))]
+            return add_numbers(numbers)
+        if name == "IFNA" and len(args) == 2:
+            # a missing value (NULL column, unknown field) counts as #N/A
+            return args[1] if args[0] is None else args[0]
         if name == "TRUE" and not args:
             return True
         if name == "FALSE" and not args:

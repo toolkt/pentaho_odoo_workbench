@@ -206,3 +206,49 @@ Each: **symptom → cause → fix → where it lives**.
   v17–v20 read that form (`_pentaho_legacy_call`); grep a client for `render_report(` before
   switching it, and note callers that unpack three values: they were already broken on the
   Tomcat 18/19 module, which returns four.
+
+## 2026-12-02 — Java parity on a whole client (twg, 29 reports)
+
+Every twg Pentaho report was rendered with the same `.prpt` and data through the local Java
+server (`tomcat10/webapps/pentaho-reports-for-odoo`, XML-RPC `report.execute`) and natively,
+and the text compared with whitespace removed. Before this, the local check only asked
+"does it render"; five gaps showed up only beside Java.
+
+- **BIR invoice prints "Zero Rated", "VAT", "Exempt" stacked, and amounts in every tax
+  column** → the labels' text and the amounts come from `<attribute-expression
+  namespace=…/core name="value"|"field" formula="=IF([tax]=[tax_name3];…)">`, which were
+  skipped → evaluate core `value`/`field` expressions per row (`renderer._expression_value`).
+  The value formula's result is what prints (Java prints `0.00` for the false branch).
+
+- **A credit note's BIR invoice says "Zero-Rated Sales"** → `[tax]=[tax_name3]` with both
+  NULL was true natively, false in Java → `formula._equal(None, None)` is False.
+
+- **Payslip totals, BIR 2306 totals missing; SOA has no "Page 1 of 4"** → they are
+  datadefinition `<expression>`s (TotalGroupSumFunction, a `SUM(IFNA(…))` formula,
+  PageOfPagesFunction) printed by `field=` → `PrptBundle.expressions` +
+  `renderer._report_rows` (formulas per row, group sums over the whole (sub)report, 0 for
+  none) + `_Flow` page counter with a counting pass first.
+
+- **SOA's statement number (a report parameter) missing** → Java's data row carries the
+  report parameters beside the query columns → rows start from the parameters
+  (`_report_rows`, `_empty_row`); a column wins over a parameter of the same name.
+
+- **Receiving report prints no line items** → the line sub-report is written as a SIBLING
+  after the details' `<root-level-content>`, which was the only child read →
+  `bundle._with_section_subreports` (band, then the sub-reports, as a block).
+
+- **Serial-number BIR invoice misses five `0.00`** → `core:null-value="0.00"` prints for a
+  NULL field → `Element.null_value`.
+
+- **A box before "For inquiries" on the PHIC letter** → the label starts with U+FEFF; Java
+  draws nothing → `painter._drop_invisible` (zero-width characters).
+
+- **Payslip captions ("Earnings", "Amount") invisible in their black bars** → white text:
+  Report Designer writes the colour as `content-styles color="white"`; every text was painted
+  black → `Style.color` (parsed from content- and text-styles, inherited like the font) used by
+  `Painter.draw_text` and as the base colour of rich text.
+
+- Still different: a text that is longer than its box — Java ends it with `..` (PHIC
+  letter's 14-character PEN prints `12-34567890 ..`), native wraps it to a second line.
+  Left as is: the existing rule "all wrapped lines render" came from other Java evidence;
+  settle it with a second Java case before changing either.

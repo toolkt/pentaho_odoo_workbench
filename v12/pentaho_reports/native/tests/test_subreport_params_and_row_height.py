@@ -612,3 +612,40 @@ def test_subreport_with_invisible_root_style_prints_nothing():
     text = _pdf_text(NativeRenderer(execute_query).render(hidden, {"ids": [7, 8]}))
     assert "hidden-line" not in text
     assert "Bill Seven" in text
+
+
+# ── a sub-report written beside a section's root-level-content ───
+
+def test_subreport_after_root_level_content_prints_below_it():
+    # a v19 client's (twg) receiving report: the line items are a sub-report
+    # that Report Designer writes as a sibling AFTER the details section's
+    # <root-level-content>, not inside it. It was dropped: no line printed.
+    prpt = _make_prpt({
+        "styles.xml": "<r/>",
+        "datadefinition.xml": '<r><data-source report-query="Master"/></r>',
+        "datasources/ds.xml": _sql_datasource_part(
+            "Master", "SELECT id, name FROM master WHERE id IN (${ids})"),
+        "layout.xml": (
+            "<r><group><data-body><details><root-level-content>%s</root-level-content>"
+            '<sub-report href="/subreport/content.xml">'
+            '<input-parameter master-fieldname="*" detail-fieldname="*"/></sub-report>'
+            "</details></data-body></group>"
+            "<report-footer><root-level-content>%s</root-level-content></report-footer></r>"
+            % (_text_field("name"), _text_field("footer_text"))),
+        "subreport/styles.xml": "<r/>",
+        "subreport/datadefinition.xml": (
+            '<r><parameter-mapping><input-parameter name="*" alias="*"/></parameter-mapping>'
+            '<data-source report-query="Lines"/></r>'),
+        "subreport/datasources/ds.xml": _sql_datasource_part(
+            "Lines", "SELECT line FROM lines WHERE master_id = ${id}"),
+        "subreport/layout.xml": _details_layout(_text_field("line")),
+    })
+
+    def execute_query(sql, params):
+        if "FROM lines" in sql:
+            return [{"line": "5 LONG SPAN ROOF of %s" % params[0]}]
+        return [dict(MASTER_ROWS[0], footer_text="Remarks")]
+
+    out = NativeRenderer(execute_query).render(prpt, {"ids": [7]})
+    lines = [l.strip() for l in _pdf_text(out).splitlines() if l.strip()]
+    assert lines == ["Bill Seven", "5 LONG SPAN ROOF of 7", "Remarks"]

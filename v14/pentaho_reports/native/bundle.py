@@ -15,6 +15,7 @@ from .model import (
     BorderSide,
     Element,
     Group,
+    NamedExpression,
     PageDef,
     PlainParameter,
     Style,
@@ -71,12 +72,27 @@ def _is_ignorable_child(name: str) -> bool:
     This includes Pentaho's dynamic conditional-formatting expressions
     (``style-expression``, ``attribute-expression``, and any future
     ``*-expression``) which compute style/attribute values at report-run
-    time from formulas. The native renderer does not evaluate formulas, so
-    these are skipped entirely and the element keeps its static style —
-    a known fidelity limitation (elements that rely solely on an expression
-    for visibility/formatting will render with their design-time look).
+    time from formulas. Those the renderer evaluates are picked out before
+    this check (``style-expression``; a core ``value``/``field``
+    ``attribute-expression``); the rest are skipped and the element keeps its
+    static look — a known fidelity limitation.
     """
     return name in _IGNORED_CHILDREN or name.endswith("-expression")
+
+
+CORE_ATTRIBUTES_NS = "http://reporting.pentaho.org/namespaces/engine/attributes/core"
+# the core attributes whose formula the renderer evaluates per row
+_EVALUATED_ATTRIBUTES = ("value", "field")
+
+
+def _is_core_value_expression(node) -> bool:
+    """True for <attribute-expression namespace=core name=value|field formula=…>.
+
+    Every other attribute-expression stays skipped (see _is_ignorable_child).
+    """
+    a = _attrs_by_local(node)
+    return (a.get("namespace") == CORE_ATTRIBUTES_NS
+            and a.get("name") in _EVALUATED_ATTRIBUTES and bool(a.get("formula")))
 
 
 def _attrs_by_local(node) -> Dict[str, str]:
@@ -135,6 +151,8 @@ class PrptBundle:
         self.parameters = {}     # type: Dict[str, PlainParameter]
         # sub-report <input-parameter name alias>: master value → own parameter
         self.input_mappings = []  # type: List[Tuple[str, str]]
+        # datadefinition.xml <expression>s, in document order
+        self.expressions = []  # type: List[NamedExpression]
 
     # ── construction ────────────────────────────────────────
 
@@ -292,8 +310,26 @@ class PrptBundle:
     def _root_level_band(self, node) -> Band:
         for child in node:
             if _local(child.tag) == "root-level-content":
-                return self._parse_band_content(child)
+                return self._with_section_subreports(node, self._parse_band_content(child))
         return Band()
+
+    def _with_section_subreports(self, node, band: Band) -> Band:
+        """The section's band, plus sub-reports written beside its root-level-content.
+
+        Report Designer writes a sub-report placed in a section (not inside
+        a band of it) as a sibling AFTER <root-level-content> (twg's
+        receiving report: the line items). Java prints the band, then each
+        such sub-report below it at the section's width: a block layout of
+        the band and the sub-reports, in document order.
+        """
+        subreports = [self._parse_element(child) for child in node
+                      if _local(child.tag) == "sub-report"]
+        if not subreports:
+            return band
+        root = Element(kind="band", style=band.style, elements=band.elements)
+        section = Band(elements=[root] + subreports)
+        section.style.layout = "block"
+        return section
 
     def _section_band(self, node) -> Band:
         """A band whose elements may sit directly in the section tag.
@@ -304,7 +340,7 @@ class PrptBundle:
         """
         for child in node:
             if _local(child.tag) == "root-level-content":
-                return self._parse_band_content(child)
+                return self._with_section_subreports(node, self._parse_band_content(child))
         return self._parse_band_content(node)
 
     def _parse_band_content(self, node) -> Band:
@@ -330,6 +366,7 @@ class PrptBundle:
         a = _attrs_by_local(node)
         el.field = a.get("field")
         el.fmt = a.get("format") or a.get("format-string")
+        el.null_value = a.get("null-value")
         el.rich_text = a.get("rich-text-type")
         if kind in ("simple-barcodes", "simple-barcode"):
             el.barcode_type = a.get("type")
@@ -348,6 +385,11 @@ class PrptBundle:
                 ea = _attrs_by_local(child)
                 if ea.get("style-key") and ea.get("formula"):
                     el.style_expressions.append((ea["style-key"], ea["formula"]))
+            elif cname == "attribute-expression" and _is_core_value_expression(child):
+                # an element's printed value (or the column it binds) from a
+                # formula, e.g. value = IF([tax]=[tax_name3];"Zero-Rated Sales";" ")
+                ea = _attrs_by_local(child)
+                el.attribute_expressions.append((ea["name"], ea["formula"]))
             elif _is_ignorable_child(cname) or _is_html_attribute(child.tag):
                 # dynamic expressions / structural children we don't model —
                 # see _is_ignorable_child — and html-export-only attributes
@@ -487,6 +529,7 @@ class PrptBundle:
                 if a.get("line-height"):
                     style.line_height = _to_float(a["line-height"]) or None
                     explicit.add("line_height")
+                self._apply_color(a, style)
             elif pname == "band-styles":
                 style.layout = a.get("layout", style.layout)
             elif pname == "common-styles":
@@ -506,7 +549,16 @@ class PrptBundle:
                 style.keep_aspect = a.get("keep-aspect-ratio") == "true" or style.keep_aspect
                 style.draw_shape = a.get("draw-shape") == "true" or style.draw_shape
                 self._apply_bg_color(a, style)
+                # Report Designer writes the text colour here (color="white")
+                self._apply_color(a, style)
         return style
+
+    @staticmethod
+    def _apply_color(a: Dict[str, str], style: Style) -> None:
+        """Text colour: explicit, so a band's colour does not override it."""
+        if a.get("color"):
+            style.color = a["color"]
+            style.__dict__.setdefault("explicit_text", set()).add("color")
 
     @staticmethod
     def _apply_bg_color(a: Dict[str, str], style: Style) -> None:
@@ -566,6 +618,16 @@ class PrptBundle:
                         self.input_mappings.append((source, a.get("alias") or source))
             elif name == "data-source":
                 query_name = _attrs_by_local(child).get("report-query")
+            elif name == "expression":
+                a = _attrs_by_local(child)
+                if a.get("name"):
+                    self.expressions.append(NamedExpression(
+                        name=a["name"], kind=a.get("class"), formula=a.get("formula"),
+                        properties={
+                            _attrs_by_local(prop).get("name", ""): (prop.text or "")
+                            for props in child if _local(props.tag) == "properties"
+                            for prop in props if _local(prop.tag) == "property"
+                        }))
 
         if query_name:
             self.query_name = query_name
@@ -597,7 +659,8 @@ class PrptBundle:
     def has_data_bound_elements(self) -> bool:
         def walk(elements) -> bool:
             for el in elements:
-                if el.field:
+                # a formula reads the row too (a label whose text is a formula)
+                if el.field or el.attribute_expressions:
                     return True
                 if el.elements and walk(el.elements):
                     return True

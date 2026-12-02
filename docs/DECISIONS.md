@@ -303,3 +303,17 @@ same 4-tuple both modules give. The positional forms stay native because `(ids, 
 cannot be told apart from the web client's `(report_id, res_ids, data)` — *Cost if wrong:*
 a client calling `render_report(ids, data)` the Tomcat way still needs a code change.
 v11–v16 have no Tomcat `pentaho_reports` predecessor (their clients ran willowit's module).
+
+**Evaluate core attribute-expressions, datadefinition expressions and parameters as fields**
+— 2026-12-02 — twg (v19) printed wrong or missing values on BIR invoices, payslips, BIR
+2306, the SOA and the receiving report beside the Java server — *Alternatives:* a general
+OpenFormula engine; rewrite the client's reports without expressions — *Why:* the reports
+are the client's legal forms and are fixed; the forms they use are few. Supported: core
+`value`/`field` attribute-expressions (value wins; a field formula counts only when it names
+a column), formula `<expression>`s per row, `TotalGroupSumFunction` without a `group`
+property (whole (sub)report; 0 for no rows), `PageFunction`/`PageOfPagesFunction` (two
+layout passes when page-of-pages is present), report parameters in the data row, `SUM` and
+`IFNA`, `NULL = NULL` false; text colour (`color`, inherited from the band) and
+`null-value` — *Cost if wrong:* a function with a `group` property, or a
+formula outside the subset, still prints nothing or the static value (no error), so a report
+using one must be compared with Java before a client switches.

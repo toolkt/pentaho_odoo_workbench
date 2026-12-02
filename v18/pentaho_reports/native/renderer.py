@@ -7,14 +7,15 @@ flow with page breaks, and the report footer flows after the last row.
 """
 import copy
 import io
+from decimal import Decimal
 from typing import List, Optional
 
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfgen import canvas as rl_canvas
 
 from .bundle import PrptBundle
-from .formula import FormulaError, evaluate as evaluate_formula
-from .model import Band, BorderSide, Element, Group, UnsupportedFeature
+from .formula import FormulaError, add_numbers, evaluate as evaluate_formula
+from .model import Band, BorderSide, Element, Group, NamedExpression, UnsupportedFeature
 from .painter import Painter
 from .query import prepare_sql
 from .formats import format_text_value, format_value
@@ -48,12 +49,22 @@ class NativeRenderer:
         self._rows_cache = {}
         bundle = PrptBundle.from_bytes(prpt_bytes)
         rows = self._fetch_rows(bundle, parameters)
+        total_pages = None
+        if any(ex.kind == PAGE_OF_PAGES for ex in bundle.expressions):
+            # "Page {0} of {1}": lay the report out once to count its pages
+            _out, total_pages = self._render_pass(bundle, rows, parameters, None)
+        out, _pages = self._render_pass(bundle, rows, parameters, total_pages)
+        return out
 
+    def _render_pass(self, bundle: PrptBundle, rows: List[dict], parameters: dict,
+                     total_pages: Optional[int]):
+        """One layout of the report → (pdf bytes, page count)."""
         buf = io.BytesIO()
         page_w, page_h = bundle.page.size_pt
         c = rl_canvas.Canvas(buf, pagesize=(page_w, page_h))
         painter = Painter(c, page_h)
-        flow = _Flow(bundle, painter, page_w, page_h, rows[0] if rows else {})
+        first = rows[0] if rows else _empty_row(bundle, parameters, {})
+        flow = _Flow(bundle, painter, page_w, page_h, first, total_pages)
 
         self._emit_report(flow, bundle, rows, parameters)
 
@@ -63,11 +74,15 @@ class NativeRenderer:
             # returns an empty report as one blank page, never a 0-page PDF
             c.showPage()
         c.save()
-        return buf.getvalue()
+        return buf.getvalue(), flow.page_no
 
     # ── data ────────────────────────────────────────────────
 
     def _fetch_rows(self, bundle: PrptBundle, parameters: dict) -> List[dict]:
+        """The report's rows as its elements see them (see _report_rows)."""
+        return _report_rows(bundle, self._query_rows(bundle, parameters), parameters)
+
+    def _query_rows(self, bundle: PrptBundle, parameters: dict) -> List[dict]:
         if not bundle.sql or not bundle.has_data_bound_elements():
             return []
         sql, params = prepare_sql(bundle.sql, parameters)
@@ -90,8 +105,9 @@ class NativeRenderer:
     # ── band sequence ───────────────────────────────────────
 
     def _emit_report(self, flow: "_Flow", bundle: PrptBundle, rows: List[dict], parameters: dict) -> None:
-        first = rows[0] if rows else {}
-        last = rows[-1] if rows else {}
+        empty = _empty_row(bundle, parameters, {})
+        first = rows[0] if rows else empty
+        last = rows[-1] if rows else empty
         subrenderer = self._subreport_emitter(parameters)
         flow.emit(bundle.report_header, first, subrenderer=subrenderer)
 
@@ -99,7 +115,7 @@ class NativeRenderer:
             # the outer group's no_data is empty for a nested (group-body)
             # report — the real no-data band lives on the innermost (leaf)
             # group, exactly where a leaf top-level group already had it.
-            flow.emit(_leaf_group(bundle.group).no_data, {}, subrenderer=subrenderer)
+            flow.emit(_leaf_group(bundle.group).no_data, empty, subrenderer=subrenderer)
         else:
             self._emit_group(flow, bundle.group, rows, subrenderer)
 
@@ -153,8 +169,8 @@ class NativeRenderer:
                 return 0.0
             sub_parameters = _subreport_parameters(sub, parameters, master_row)
             rows = self._fetch_rows(sub, sub_parameters)
-            first = rows[0] if rows else dict(master_row)
-            last = rows[-1] if rows else dict(master_row)
+            first = rows[0] if rows else _empty_row(sub, sub_parameters, master_row)
+            last = rows[-1] if rows else first
             # nested sub-reports map from this sub-report's parameters
             inner = self._subreport_emitter(sub_parameters)
             # sub-reports have never honored group header/footer/partitioning
@@ -179,8 +195,8 @@ class NativeRenderer:
                 return 0.0
             sub_parameters = _subreport_parameters(sub, parameters, master_row)
             rows = self._fetch_rows(sub, sub_parameters)
-            first = rows[0] if rows else dict(master_row)
-            last = rows[-1] if rows else dict(master_row)
+            first = rows[0] if rows else _empty_row(sub, sub_parameters, master_row)
+            last = rows[-1] if rows else first
             inner = self._subreport_emitter(sub_parameters)
             leaf = _leaf_group(sub.group)
             total = measurer(sub.report_header, first, inner)
@@ -195,6 +211,68 @@ class NativeRenderer:
 
         emit_subreport.measure = measure_subreport
         return emit_subreport
+
+
+# ── the data row: parameters, columns, named expressions ────
+
+_FUNCTIONS = "org.pentaho.reporting.engine.classic.core.function."
+TOTAL_GROUP_SUM = _FUNCTIONS + "TotalGroupSumFunction"
+PAGE_OF_PAGES = _FUNCTIONS + "PageOfPagesFunction"
+PAGE = _FUNCTIONS + "PageFunction"
+
+
+def _report_rows(bundle: PrptBundle, rows: List[dict], parameters: dict) -> List[dict]:
+    """Rows as Java's data row shows them to elements and formulas.
+
+    The report parameters sit beside the query columns (a column wins over a
+    parameter of the same name), then come the datadefinition expressions in
+    document order: a formula adds a column per row, a TotalGroupSumFunction
+    without a group adds the total of its field over all the rows (Java
+    computes Total* functions before it prints, so every row — header to
+    footer — sees the total). Other functions are left out.
+    """
+    out = []
+    for r in rows:
+        row = dict(parameters)
+        row.update(r)
+        out.append(row)
+    _apply_expressions(bundle, out, out)
+    return out
+
+
+def _empty_row(bundle: PrptBundle, parameters: dict, base: dict) -> dict:
+    """The data row of a report with no rows (base: the master row of a
+    sub-report): its parameters, and its expressions over no rows."""
+    row = dict(parameters)
+    row.update(base)
+    _apply_expressions(bundle, [row], [])
+    return row
+
+
+def _apply_expressions(bundle: PrptBundle, rows: List[dict], summed: List[dict]) -> None:
+    for ex in bundle.expressions:
+        if ex.formula:
+            for row in rows:
+                try:
+                    row[ex.name] = evaluate_formula(ex.formula, row)
+                except FormulaError:
+                    pass
+        elif ex.kind == TOTAL_GROUP_SUM and not ex.properties.get("group"):
+            field = ex.properties.get("field")
+            total = add_numbers([r.get(field) for r in summed
+                                 if isinstance(r.get(field), (int, float, Decimal))
+                                 and not isinstance(r.get(field), bool)])
+            if not isinstance(total, Decimal):
+                total = Decimal(repr(total)) if isinstance(total, float) else Decimal(total)
+            for row in rows:
+                row[ex.name] = total
+
+
+def _page_text(ex: NamedExpression, page: int, total_pages: Optional[int]):
+    if ex.kind == PAGE:
+        return page
+    fmt = ex.properties.get("format") or "{0} / {1}"
+    return fmt.replace("{0}", str(page)).replace("{1}", str(total_pages or page))
 
 
 def _subreport_parameters(sub: PrptBundle, parameters: dict, master_row: dict) -> dict:
@@ -224,10 +302,46 @@ def _subreport_parameters(sub: PrptBundle, parameters: dict, master_row: dict) -
 # ── band measurement & painting ─────────────────────────────
 
 
+_STATIC = object()
+
+
+def _expression_value(el: Element, row: dict):
+    """The element's value from its core attribute-expressions, or _STATIC.
+
+    A ``value`` formula's result is what the element prints (formatted by its
+    own format), as the Java engine does for the BIR invoices' footer
+    amounts, which carry the same formula as both ``field`` and ``value``. A
+    ``field`` formula alone counts only when it names a column of the row. A
+    formula outside the supported subset leaves the static value alone.
+    """
+    value_formula = field_formula = None
+    for name, formula in el.attribute_expressions:
+        if name == "value":
+            value_formula = formula
+        elif name == "field":
+            field_formula = formula
+    try:
+        if value_formula is not None:
+            return evaluate_formula(value_formula, row)
+        if field_formula is not None:
+            column = evaluate_formula(field_formula, row)
+            if isinstance(column, str) and column in row:
+                return row[column]
+    except FormulaError:
+        pass
+    return _STATIC
+
+
 def _element_text(el: Element, row: dict) -> str:
+    value = _expression_value(el, row) if el.attribute_expressions else _STATIC
     if el.kind == "label":
-        return el.value or ""
-    value = row.get(el.field) if el.field else None
+        if value is _STATIC:
+            return el.value or ""
+        return "" if value is None else format_text_value(value)
+    if value is _STATIC:
+        value = row.get(el.field) if el.field else None
+    if value is None and el.null_value is not None:
+        return el.null_value
     if el.kind == "text-field" and not el.fmt:
         return format_text_value(value)
     return format_value(value, el.fmt)
@@ -540,8 +654,11 @@ class _Flow:
     """Vertical flow of bands over pages, with repeating page header/footer."""
 
     def __init__(self, bundle: PrptBundle, painter: Painter, page_w: float, page_h: float,
-                 page_band_row: dict):
+                 page_band_row: dict, total_pages: Optional[int] = None):
         self.bundle = bundle
+        self.page_no = 0
+        self.total_pages = total_pages
+        self.page_functions = [ex for ex in bundle.expressions if ex.kind in (PAGE, PAGE_OF_PAGES)]
         self.painter = painter
         self.page_w = page_w
         self.page_h = page_h
@@ -555,18 +672,29 @@ class _Flow:
         self.content_bottom = page_h - m_bottom - self.footer_h
         self.cursor = None  # type: Optional[float]  — None → page not started yet
 
+    def _page_row(self) -> dict:
+        """The page bands' row, with this page's PageFunction/PageOfPages values."""
+        if not self.page_functions:
+            return self.page_band_row
+        row = dict(self.page_band_row)
+        for ex in self.page_functions:
+            row[ex.name] = _page_text(ex, self.page_no, self.total_pages)
+        return row
+
     def _start_page(self) -> None:
+        self.page_no += 1
+        row = self._page_row()
         # the watermark sits behind everything on every page and takes no
         # space in the flow (delivery_receipt_owner.prpt draws its whole
         # line grid and signature block there)
         if self.bundle.watermark.elements:
             _paint_band(self.bundle.watermark, self.painter, self.margin_left, self.margin_top,
-                        self.page_band_row)
+                        row)
         _paint_band(self.bundle.page_header, self.painter, self.margin_left, self.margin_top,
-                    self.page_band_row)
+                    row)
         if self.bundle.page_footer.elements:
             _paint_band(self.bundle.page_footer, self.painter, self.margin_left,
-                        self.content_bottom, self.page_band_row)
+                        self.content_bottom, row)
         self.cursor = self.content_top
 
     def emit(self, band: Band, row: dict, subrenderer=None) -> None:

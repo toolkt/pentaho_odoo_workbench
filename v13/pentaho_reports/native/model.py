@@ -75,13 +75,15 @@ class Style(_Record):
         ("dynamic_height", False, False), ("scale", False, False), ("keep_aspect", False, False),
         ("draw_shape", False, False),
         ("bg_color", None, False),        # raw color string, e.g. "#c9c98b" or "light_gray"
+        ("color", None, False),           # text colour (Pentaho "paint"), raw string; None → black
         ("visible", True, False),         # common-styles visible="false" → not drawn, no space
         ("layout", None, False),          # band-styles layout: canvas | inline | row | block
         ("line_height", None, False),     # text-styles line-height: minimum line advance (pt)
     )
 
     # text-styles keys a band passes down to elements that don't set them
-    INHERITED_TEXT = ("font_face", "font_size", "bold", "italic", "underline", "line_height")
+    INHERITED_TEXT = ("font_face", "font_size", "bold", "italic", "underline", "line_height",
+                      "color")
 
 
 class Element(_Record):
@@ -92,11 +94,13 @@ class Element(_Record):
         ("field", None, False),           # data binding
         ("value", None, False),           # label text
         ("fmt", None, False),             # explicit format-string, if any
+        ("null_value", None, False),      # core:null-value: printed when the value is NULL
         ("barcode_type", None, False),    # kind == simple-barcodes/simple-barcode, e.g. "code128"
         ("elements", list, True),         # kind == band  (List[Element])
         ("subreport", None, False),       # kind == sub-report
         ("resource", None, False),        # kind == content (bytes)
         ("style_expressions", list, True),  # [(style-key, formula)] evaluated per row
+        ("attribute_expressions", list, True),  # [(core name, formula)]: "value" | "field"
         ("rich_text", None, False),       # core:rich-text-type, e.g. "text/html"
     )
     _required = ("kind",)
@@ -187,6 +191,17 @@ class PageDef(_Record):
         if self.orientation == "landscape":
             w, h = h, w
         return (w, h)
+
+
+class NamedExpression(_Record):
+    """A datadefinition.xml <expression>: a formula or a function class."""
+    _fields = (
+        ("name", None, False),
+        ("kind", None, False),            # function class, e.g. ...function.TotalGroupSumFunction
+        ("formula", None, False),         # a formula expression (kind None)
+        ("properties", dict, True),       # Dict[str, str], e.g. {"field": "amount"}
+    )
+    _required = ("name",)
 
 
 class PlainParameter(_Record):
