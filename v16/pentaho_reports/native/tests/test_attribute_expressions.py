@@ -153,3 +153,18 @@ def test_zero_width_characters_draw_nothing():
     out = NativeRenderer(lambda sql, params: [{"x": 1}]).render(prpt, {"ids": [1]})
     text = "\n".join(p.extract_text() for p in PdfReader(io.BytesIO(out)).pages)
     assert "For inquiries" in text and "﻿" not in text and "■" not in text
+
+
+def test_font_size_style_expression_with_len():
+    # twg's IAJW BIR invoice: the payment term shrinks to 8pt when longer
+    # than 15 characters: style-key="font-size" formula="=IF(LEN([term])>15;8;10)"
+    from native.formula import evaluate
+    from native.renderer import _row_styled
+    assert evaluate("=LEN([t])", {"t": "30 days after"}) == 13
+    assert evaluate("=LEN([t])", {"t": None}) == 0
+    field = ('<text-field field="term">%s<style-expression style-key="font-size" '
+             'formula="=IF(LEN([term])&gt;15;8;10)"/></text-field>' % (STYLE % (0, 0)))
+    el = _el(_report(field))
+    assert _row_styled(el, {"term": "30 days after Invoice Date"}).style.font_size == 8.0
+    assert _row_styled(el, {"term": "COD"}).style.font_size == 10.0
+    assert el.style.font_size == 9.0  # the parsed style is not changed

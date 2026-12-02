@@ -25,6 +25,9 @@ from .model import Style
 _INVISIBLE = dict.fromkeys(map(ord, "\ufeff\u200b\u200c\u200d\u2060"))
 
 
+RICH_TEXT_SIZE = 12.0
+
+
 def _drop_invisible(text):
     return text.translate(_INVISIBLE) if text else text
 
@@ -216,7 +219,10 @@ class Painter:
     # ── rich text (core:rich-text-type="text/html") ─────────
 
     def _rich_lines(self, html: str, style: Style, width: float):
-        size = style.font_size or fonts.DEFAULT_SIZE
+        # Java sets HTML text at 12pt whatever the element's font-size: twg's
+        # clearance letter, rendered by the Java server with the label at 8,
+        # 11 and 16pt, printed the same 12pt text each time
+        size = RICH_TEXT_SIZE
         base = richtext.Fmt(style.font_face, size, bool(style.bold), bool(style.italic),
                             bool(style.underline), False, None)
         ins = _insets(style)

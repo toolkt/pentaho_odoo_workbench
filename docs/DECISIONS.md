@@ -317,3 +317,15 @@ layout passes when page-of-pages is present), report parameters in the data row,
 `null-value` — *Cost if wrong:* a function with a `group` property, or a
 formula outside the subset, still prints nothing or the static value (no error), so a report
 using one must be compared with Java before a client switches.
+
+**Layout rules taken from the Java server on twg's 29 reports** — 2026-12-02 — each pinned
+by a synthetic test and measured word by word against Java PDFs (`pdftotext -bbox`):
+alignment and vertical-alignment inherit like the font, also into sub-reports; a percentage
+`y` resolves against the parent band's height; HTML rich text is set at 12pt; an empty
+sub-report keeps its root min-height; the sub-report root's borders frame it at the width of
+its place; a percentage-height text cell in a canvas band takes its text height, dynamic or
+not — *Alternatives:* keep the 2026-11-30 canvas rule (only dynamic cells grow a band), which
+was a reading of the documentation, not of Java output — *Why:* the Java output is the
+reference (rule in CLAUDE.md); with these, 25 of 26 twg renders have no word more than 2pt
+from Java — *Cost if wrong:* a canvas band of non-dynamic `100%` cells is one text line taller
+than before; all fixtures and earlier client reports still pass the suite.

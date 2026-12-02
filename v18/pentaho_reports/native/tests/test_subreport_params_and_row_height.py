@@ -213,14 +213,18 @@ def test_dynamic_percent_height_cells_give_the_row_a_height():
     assert _band_height(details, _painter(), long_row) > short
 
 
-def test_non_dynamic_percent_height_cell_still_contributes_nothing():
+def test_non_dynamic_percent_height_cell_takes_its_text_height():
+    # checked against the Java server (twg's receiving report, 2026-12-02):
+    # a details band of non-dynamic min-height="100%" cells prints one text
+    # line tall, not 0 (0 printed the next band over the line)
     prpt = _make_prpt({
         "styles.xml": "<r/>",
         "datadefinition.xml": "<r/>",
         "layout.xml": _details_layout(_text_field("product", height="100%")),
     })
     details = PrptBundle.from_bytes(prpt).group.details
-    assert _band_height(details, _painter(), {"product": "Door knob"}) == 0.0
+    assert _band_height(details, _painter(), {"product": "Door knob"}) == 10.0
+    assert _band_height(details, _painter(), {"product": None}) == 0.0
 
 
 def test_percent_height_rows_do_not_overlap():
@@ -649,3 +653,110 @@ def test_subreport_after_root_level_content_prints_below_it():
     out = NativeRenderer(execute_query).render(prpt, {"ids": [7]})
     lines = [l.strip() for l in _pdf_text(out).splitlines() if l.strip()]
     assert lines == ["Bill Seven", "5 LONG SPAN ROOF of 7", "Remarks"]
+
+
+def test_empty_subreport_keeps_its_root_min_height():
+    # twg's PHIC letters: the remittance sub-report's root style has
+    # min-height="20"; with no remittances Java still takes those 20pt
+    # before the next band (the letter's footer sat 20pt higher natively)
+    def make(root_min_height):
+        return _make_prpt({
+            "styles.xml": "<r/>",
+            "datadefinition.xml": "<r/>",
+            "layout.xml": (
+                "<r><report-header><root-level-content>"
+                '<sub-report href="/subreport/content.xml"/>'
+                "</root-level-content></report-header></r>"),
+            "subreport/styles.xml": "<r/>",
+            "subreport/datadefinition.xml": '<r><data-source report-query="Lines"/></r>',
+            "subreport/datasources/ds.xml": _sql_datasource_part("Lines", "SELECT line FROM lines"),
+            "subreport/layout.xml": (
+                '<r><element-style><spatial-styles x="0" y="0" min-width="400" '
+                'min-height="%s"/></element-style>%s</r>' % (
+                    root_min_height,
+                    _details_layout(_text_field("line"))[3:-4])),
+        })
+    painter = Painter(rl_canvas.Canvas(io.BytesIO()), 792)
+    renderer = NativeRenderer(lambda sql, params: [])
+    emitter = renderer._subreport_emitter({})
+    for min_h, expected in (("20", 20.0), ("0", 0.0)):
+        band = PrptBundle.from_bytes(make(min_h)).report_header
+        sub = band.elements[0].subreport
+        assert emitter(sub, painter, 0, 0, {}) == expected
+        assert emitter.measure(sub, 0, {}, lambda b, row, inner: 0.0) == expected
+
+
+def _receiving_report(cells_dynamic=False):
+    # twg's receiving report: the line sub-report sits beside the details'
+    # root-level-content; its root style draws the table's left, bottom and
+    # right borders; its cells are min-height="100%" (not dynamic-height)
+    dyn = '<content-styles dynamic-height="true"/>' if cells_dynamic else ""
+    cell = ('<text-field field="product"><element-style>%s<spatial-styles x="51" y="0" '
+            'min-width="300" min-height="100%%"/><text-styles font-face="Arial" font-size="10"/>'
+            '</element-style></text-field>' % dyn)
+    return _make_prpt({
+        "styles.xml": "<r/>",
+        "datadefinition.xml": '<r><data-source report-query="Master"/></r>',
+        "datasources/ds.xml": _sql_datasource_part("Master", "SELECT id FROM master"),
+        "layout.xml": (
+            "<r><group><data-body><details><root-level-content>%s</root-level-content>"
+            '<sub-report href="/subreport/content.xml"/></details></data-body></group>'
+            "<report-footer><root-level-content>%s</root-level-content></report-footer></r>"
+            % (_text_field("id"), _text_field("footer_text"))),
+        "subreport/styles.xml": "<r/>",
+        "subreport/datadefinition.xml": '<r><data-source report-query="Lines"/></r>',
+        "subreport/datasources/ds.xml": _sql_datasource_part("Lines", "SELECT product FROM lines"),
+        "subreport/layout.xml": (
+            '<r><element-style><border-styles border-left-width="0.5" border-bottom-width="0.5" '
+            'border-right-width="0.5" border-left-style="solid" border-bottom-style="solid" '
+            'border-right-style="solid"/><spatial-styles x="0" y="0" min-width="100" '
+            'min-height="100%%"/></element-style>%s</r>' % _details_layout(cell)[3:-4]),
+    })
+
+
+class _BorderRecorder(Painter):
+    def __init__(self):
+        Painter.__init__(self, rl_canvas.Canvas(io.BytesIO(), pagesize=(612, 792)), 792)
+        self.border_boxes = []
+        self.texts = []
+
+    def draw_borders(self, box, style):
+        if style.borders:
+            self.border_boxes.append((box, sorted(style.borders)))
+        Painter.draw_borders(self, box, style)
+
+    def draw_text(self, box, text, style):
+        self.texts.append((text, box))
+        Painter.draw_text(self, box, text, style)
+
+
+def test_percent_height_text_in_a_canvas_band_takes_its_text_height():
+    from native.renderer import _element_height
+    sub = PrptBundle.from_bytes(_receiving_report()).group.details.elements[-1].subreport
+    cell = sub.group.details.elements[0]
+    assert cell.style.height_pct == 100.0 and not cell.style.dynamic_height
+    height = _element_height(cell, _BorderRecorder(), {"product": "LONG SPAN ROOF"})
+    assert 10.0 <= height <= 12.0  # one 10pt line, as the Java server's 11pt row
+
+
+def test_subreport_root_borders_are_painted_and_push_the_footer_down():
+    def execute_query(sql, params):
+        if "FROM lines" in sql:
+            return [{"product": "LONG SPAN ROOF"}]
+        return [{"id": "CMO/IN/6", "footer_text": "Remarks"}]
+
+    import native.renderer as R
+    recorder = _BorderRecorder()
+    original = R.Painter
+    R.Painter = lambda c, h: recorder
+    try:
+        NativeRenderer(execute_query).render(_receiving_report(), {"ids": [1]})
+    finally:
+        R.Painter = original
+    boxes = [b for b, sides in recorder.border_boxes if sides == ["bottom", "left", "right"]]
+    assert len(boxes) == 1
+    x, y, w, h = boxes[0]
+    assert w == 612 and 10.0 <= h <= 12.0  # the section's width, one text line tall
+    product_y = [b[1] for t, b in recorder.texts if t == "LONG SPAN ROOF"][0]
+    remarks_y = [b[1] for t, b in recorder.texts if t == "Remarks"][0]
+    assert remarks_y >= y + h > product_y

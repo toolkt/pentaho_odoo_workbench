@@ -162,7 +162,7 @@ class NativeRenderer:
 
     def _subreport_emitter(self, parameters: dict):
         def emit_subreport(sub: PrptBundle, painter: Painter, origin_x: float, origin_y: float,
-                           master_row: dict) -> float:
+                           master_row: dict, width: Optional[float] = None) -> float:
             # a sub-report whose root style is visible="false" prints nothing
             # (Java: its root style is the sub-report element's own style)
             if sub is None or not sub.root_style.visible:
@@ -179,15 +179,24 @@ class NativeRenderer:
             # own, so resolve down to the leaf group's details band.
             leaf = _leaf_group(sub.group)
             y = origin_y
-            y += _paint_band(sub.report_header, painter, origin_x, y, first, inner)
+            y += _paint_band(sub.report_header, painter, origin_x, y, first, inner, width)
             if rows:
-                y += _paint_band(leaf.details_header, painter, origin_x, y, first, inner)
+                y += _paint_band(leaf.details_header, painter, origin_x, y, first, inner, width)
             for row in rows:
-                y += _paint_band(leaf.details, painter, origin_x, y, row, inner)
+                y += _paint_band(leaf.details, painter, origin_x, y, row, inner, width)
             if rows:
-                y += _paint_band(leaf.details_footer, painter, origin_x, y, last, inner)
-            y += _paint_band(sub.report_footer, painter, origin_x, y, last, inner)
-            return y - origin_y
+                y += _paint_band(leaf.details_footer, painter, origin_x, y, last, inner, width)
+            y += _paint_band(sub.report_footer, painter, origin_x, y, last, inner, width)
+            # the root style's min-height is the sub-report's minimum height,
+            # printed rows or none (Java; twg's PHIC letters)
+            height = max(y - origin_y, sub.root_style.height or 0.0)
+            # the root style's borders frame the whole sub-report, as wide as
+            # the place it sits in (Java; twg's receiving report draws its
+            # line table's left, right and bottom rules this way)
+            box_w = max(sub.root_style.width or 0.0, width or 0.0)
+            if sub.root_style.borders and box_w and height:
+                painter.draw_borders((origin_x, origin_y, box_w, height), sub.root_style)
+            return height
 
         def measure_subreport(sub: PrptBundle, origin_x: float, master_row: dict,
                               measurer) -> float:
@@ -207,7 +216,7 @@ class NativeRenderer:
             if rows:
                 total += measurer(leaf.details_footer, last, inner)
             total += measurer(sub.report_footer, last, inner)
-            return total
+            return max(total, sub.root_style.height or 0.0)
 
         emit_subreport.measure = measure_subreport
         return emit_subreport
@@ -367,8 +376,9 @@ def _side_inset(style, side: str) -> float:
 def _row_styled(el: Element, row: dict) -> Element:
     """The element with its style-expression formulas applied for this row.
 
-    Supports the keys the bundles use: visible and border-<side>-style (a
-    border whose style comes only from a formula keeps its parsed width).
+    Supports the keys the bundles use: visible, border-<side>-style (a
+    border whose style comes only from a formula keeps its parsed width) and
+    font-size.
     A formula outside the supported subset leaves the static style alone.
     """
     if not el.style_expressions:
@@ -390,6 +400,11 @@ def _row_styled(el: Element, row: dict) -> Element:
                 styled.style.borders.pop(side, None)
             else:
                 styled.style.borders[side] = BorderSide(width=width, style=str(value))
+        elif key == "font-size":
+            try:
+                styled.style.font_size = float(value)
+            except (TypeError, ValueError):
+                pass
     return styled
 
 
@@ -435,10 +450,11 @@ def _element_height(el: Element, painter: Painter, row: dict, measure_sub=None) 
         return measure_sub.measure(el.subreport, el.style.x, row, measurer)
     if el.style.height_pct is not None:
         # a percentage min-height resolves against the containing band, so it
-        # contributes nothing on its own — but dynamic-height text still grows
-        # to fit its content and pushes the band taller (a details row built
-        # only from "100%" cells is as tall as its tallest cell)
-        if el.style.dynamic_height and el.kind in ("label", "text-field", "number-field", "date-field"):
+        # contributes nothing on its own — but its text still takes its
+        # height and pushes the band taller, dynamic-height or not (a details
+        # row built only from "100%" cells is as tall as its tallest cell;
+        # Java, twg's receiving report lines)
+        if el.kind in ("label", "text-field", "number-field", "date-field"):
             text = _element_text(el, row)
             if text:
                 return _measure_text(el, painter, text, el.style.width)
@@ -610,7 +626,8 @@ def _paint_element(el: Element, painter: Painter, origin_x: float, origin_y: flo
 
     if el.kind == "sub-report":
         if emit_sub is not None:
-            emit_sub(el.subreport, painter, x, y, row)
+            emit_sub(el.subreport, painter, x, y, row,
+                     avail_w - el.style.x if avail_w else None)
         return
 
     if el.style.height_pct is not None:

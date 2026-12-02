@@ -11,6 +11,7 @@ from pypdf import PdfReader
 
 from native.bundle import PrptBundle
 from native.renderer import NativeRenderer
+from reportlab.pdfgen import canvas as rl_canvas
 
 
 def _report(band_color="", label_color='<content-styles color="white"/>'):
@@ -58,3 +59,16 @@ def test_default_text_is_black():
     prpt = _report(label_color="")
     assert _label(prpt).style.color is None
     assert b"0 0 0 rg" in _stream(prpt)
+
+
+def test_html_text_is_set_at_12pt_whatever_the_font_size():
+    # Java ignores the element's font-size for core:rich-text-type="text/html"
+    # (twg's clearance letter: 8, 11 and 16pt all printed at 12pt)
+    from native.painter import Painter
+    from native.model import Style
+    painter = Painter(rl_canvas.Canvas(io.BytesIO()), 792)
+    small, large = Style(), Style()
+    small.font_size, large.font_size = 8.0, 16.0
+    lines_small, _i, _w = painter._rich_lines("For verification", small, 400)
+    lines_large, _i, _w = painter._rich_lines("For verification", large, 400)
+    assert lines_small[0].size == lines_large[0].size == 12.0

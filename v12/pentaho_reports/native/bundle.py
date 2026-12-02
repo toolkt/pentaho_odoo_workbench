@@ -118,6 +118,15 @@ def _to_float(value: Optional[str], default: float = 0.0) -> float:
     return float(value)
 
 
+def _resolve_percent_y(elements, parent_height: float) -> None:
+    """y="10%" is 10% of the parent band's height: 0 in a band with no
+    height of its own (Java; twg's PHIC letter logo)."""
+    for el in elements:
+        pct = el.style.__dict__.pop("y_pct", None)
+        if pct is not None:
+            el.style.y = (parent_height or 0.0) * pct / 100.0
+
+
 def _resource_key_path(value: str) -> Optional[str]:
     """Bundle path of a serialized 'resourcekey:<loader>;<path>;<metadata>'.
 
@@ -172,12 +181,14 @@ class PrptBundle:
         bundle._inherit_text_styles()
         return bundle
 
-    def _inherit_text_styles(self) -> None:
+    def _inherit_text_styles(self, parent: Optional[Style] = None) -> None:
         """Pass text styles down report root → band → nested band → element.
 
         An element inherits every font property it does not set itself, as
         in the Java engine (e.g. an <details-footer> band's font-face="Arial"
-        applies to its labels).
+        applies to its labels). Inheritance crosses into a sub-report: its
+        root inherits from the sub-report element (`parent`), as Java does
+        (twg's payslip: the holding band's vertical-alignment="middle").
         """
         def inherit(style: Style, parent: Style) -> None:
             explicit = getattr(style, "explicit_text", ())
@@ -191,8 +202,12 @@ class PrptBundle:
                 inherit(el.style, band_style)
                 if el.kind == "band":
                     walk(el.style, el.elements, band_style)
+                elif el.kind == "sub-report" and el.subreport is not None:
+                    el.subreport._inherit_text_styles(el.style)
 
         root = self.root_style
+        if parent is not None:
+            inherit(root, parent)
         bands = [self.watermark, self.page_header, self.page_footer,
                  self.report_header, self.report_footer]
         group = self.group
@@ -353,6 +368,7 @@ class PrptBundle:
                 continue
             else:
                 band.elements.append(self._parse_element(child))
+        _resolve_percent_y(band.elements, band.style.height)
         return band
 
     # ── elements ────────────────────────────────────────────
@@ -403,6 +419,8 @@ class PrptBundle:
             else:
                 raise UnsupportedFeature("%s child %r" % (kind, cname))
 
+        if kind == "band":
+            _resolve_percent_y(el.elements, el.style.height)
         if kind == "content":
             el.resource = self._load_resource(el.value, resource_type)
         if kind == "sub-report":
@@ -505,6 +523,11 @@ class PrptBundle:
             if pname == "spatial-styles":
                 style.x = _to_float(a.get("x"))
                 style.y = _to_float(a.get("y"))
+                y = a.get("y") or ""
+                if y.endswith("%") and y[:-1]:
+                    # percent of the parent band's height, resolved when the
+                    # band is parsed (_resolve_percent_y)
+                    style.__dict__["y_pct"] = float(y[:-1])
                 style.width = _to_float(a.get("min-width"))
                 mw = a.get("min-width")
                 if mw and mw.endswith("%") and mw[:-1]:
@@ -535,8 +558,14 @@ class PrptBundle:
             elif pname == "common-styles":
                 if "visible" in a:
                     style.visible = a["visible"] != "false"
-                style.align = a.get("alignment", style.align)
-                style.valign = a.get("vertical-alignment", style.valign)
+                # inherited from the band unless set here (Java: inherited keys)
+                explicit = style.__dict__.setdefault("explicit_text", set())
+                if "alignment" in a:
+                    style.align = a["alignment"]
+                    explicit.add("align")
+                if "vertical-alignment" in a:
+                    style.valign = a["vertical-alignment"]
+                    explicit.add("valign")
                 # dynamic-height may live here or in content-styles
                 style.dynamic_height = a.get("dynamic-height") == "true" or style.dynamic_height
                 self._apply_bg_color(a, style)

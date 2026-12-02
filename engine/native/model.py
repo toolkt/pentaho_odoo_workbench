@@ -83,7 +83,7 @@ class Style(_Record):
 
     # text-styles keys a band passes down to elements that don't set them
     INHERITED_TEXT = ("font_face", "font_size", "bold", "italic", "underline", "line_height",
-                      "color")
+                      "color", "align", "valign")
 
 
 class Element(_Record):

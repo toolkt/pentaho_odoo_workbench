@@ -2,14 +2,15 @@
 
 Covers what the report bundles use for per-row styling, e.g.
 ``=IF(ISBLANK([ceo]); "none"; "solid")`` or ``=IF([payee]="";"false";"true")``:
-field references, string/number literals, ``=`` / ``<>`` comparison and the
-functions IF, ISBLANK, NOT, AND, OR, SUM, IFNA, TRUE, FALSE. Anything else raises
-FormulaError so the caller keeps the element's static style.
+field references, string/number literals, ``=`` ``<>`` ``<`` ``>`` ``<=`` ``>=``
+comparison and the functions IF, ISBLANK, NOT, AND, OR, SUM, IFNA, LEN, TRUE,
+FALSE. Anything else raises FormulaError so the caller keeps the element's
+static style.
 """
 import re
 from decimal import Decimal
 
-_TOKEN = re.compile(r'\s*(?:(\[[^\]]*\])|("(?:[^"]|"")*")|(\d+(?:\.\d+)?)|(<>|[=();,])|([A-Za-z_][A-Za-z0-9_.]*))')
+_TOKEN = re.compile(r'\s*(?:(\[[^\]]*\])|("(?:[^"]|"")*")|(\d+(?:\.\d+)?)|(<>|<=|>=|[=();,<>])|([A-Za-z_][A-Za-z0-9_.]*))')
 
 
 class FormulaError(Exception):
@@ -52,6 +53,20 @@ def add_numbers(numbers):
     return total
 
 
+def _order(op, a, b):
+    """<, >, <=, >= — false when either side is NULL or they do not compare."""
+    if a is None or b is None:
+        return False
+    if isinstance(a, Decimal) and isinstance(b, float):
+        b = Decimal(repr(b))
+    elif isinstance(a, float) and isinstance(b, Decimal):
+        a = Decimal(repr(a))
+    try:
+        return {"<": a < b, ">": a > b, "<=": a <= b, ">=": a >= b}[op]
+    except TypeError:
+        return False
+
+
 def _equal(a, b):
     # two NULL fields are not equal: Java prints a twg credit note's
     # IF([tax]=[tax_name3];…) (both NULL) as the false branch
@@ -86,6 +101,9 @@ class _Parser(object):
             self.take()
             right = self.term()
             return _equal(left, right) if value == "=" else not _equal(left, right)
+        if kind == "op" and value in ("<", ">", "<=", ">="):
+            self.take()
+            return _order(value, left, self.term())
         return left
 
     def term(self):
@@ -127,6 +145,8 @@ class _Parser(object):
             numbers = [a for a in args
                        if not isinstance(a, bool) and isinstance(a, (int, float, Decimal))]
             return add_numbers(numbers)
+        if name == "LEN" and len(args) == 1:
+            return len("" if args[0] is None else str(args[0]))
         if name == "IFNA" and len(args) == 2:
             # a missing value (NULL column, unknown field) counts as #N/A
             return args[1] if args[0] is None else args[0]

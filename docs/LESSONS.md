@@ -248,6 +248,37 @@ and the text compared with whitespace removed. Before this, the local check only
   black → `Style.color` (parsed from content- and text-styles, inherited like the font) used by
   `Painter.draw_text` and as the base colour of rich text.
 
+- **Text sits ~5pt off in its box (BIR invoices, delivery receipts)** → `alignment` and
+  `vertical-alignment` were read per element only; Java inherits them from the band like the
+  font → `Style.INHERITED_TEXT` includes align/valign (common-styles marked explicit).
+
+- **SAR page header 10pt low** → `y="10%"`: Java resolves a percentage y against the parent
+  band's height (0 when it has none); it was read as 10 points → `bundle._resolve_percent_y`.
+
+- **IAJW invoices' payment term 2pt too big, words drift up to 21pt** → a style-expression
+  `font-size = IF(LEN([term])>15;8;10)` → formula `LEN` and `<` `>` `<=` `>=`, and
+  `_row_styled` applies the `font-size` key.
+
+- **Payslip attendance lines 6.5pt high** → the band holding the sub-report sets
+  `vertical-alignment="middle"`; inheritance stopped at the sub-report → the sub-report's root
+  inherits from the sub-report element (`_inherit_text_styles(parent)`).
+
+- **Clearance/COE letter body ~8% narrower** → Java sets `rich-text-type="text/html"` text at
+  12pt whatever the element's font-size (probed on the Java server with the label at 8, 11 and
+  16pt: identical output) → `painter.RICH_TEXT_SIZE`.
+
+- **PHIC letter footer 20pt high** → an empty sub-report still takes its root style's
+  min-height (20) → emitter and measurer return `max(height, root min-height)`.
+
+- **Receiving report: "Remarks:" printed over the line item, table's side and bottom rules
+  missing** → the line cells are non-dynamic `min-height="100%"` in a canvas band, measured
+  as 0; and the sub-report's root borders were never drawn → a percentage-height text cell
+  takes its text height, dynamic or not (Java: the row is one line tall; this reverses the
+  untested 2026-11-30 canvas guess), and the root style's borders frame the sub-report at the
+  width it sits in (`emit_subreport(..., width)`). The local Java server prints a missing-glyph
+  box for that report's "Remarks:"/"Received by:" labels — a font problem of that Tomcat, not
+  a reference.
+
 - Still different: a text that is longer than its box — Java ends it with `..` (PHIC
   letter's 14-character PEN prints `12-34567890 ..`), native wraps it to a second line.
   Left as is: the existing rule "all wrapped lines render" came from other Java evidence;
