@@ -65,6 +65,13 @@
   min-height and root borders, percentage-height cells. All 29 print Java's text; 25 of 26
   renders have no word more than 2pt off (`LESSONS.md` 2026-12-02). Matrix 23/23.
 
+- **2026-12-02 — twg on a copy of production data**: the switch rehearsed on a restored copy
+  of twg's production database; 30 renders with real records against Java. Eight gaps the test
+  records had not shown, each probed on the Java server: sub-reports flowing over pages (a long
+  PHIC letter lost rows), the sub-report's page bands on its pages, each page header from its
+  page's first row, `YYYY` week-year, table-cell padding in px, HTML line-height, all-NULL rows,
+  sub-report root padding. All 30 print Java's text on the same pages; 26 within 2pt. Matrix 23/23.
+
 ## How it was built
 
 Brainstorm → spec → plan → task-by-task execution with an independent review per
