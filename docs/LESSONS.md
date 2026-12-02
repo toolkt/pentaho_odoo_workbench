@@ -283,3 +283,52 @@ and the text compared with whitespace removed. Before this, the local check only
   letter's 14-character PEN prints `12-34567890 ..`), native wraps it to a second line.
   Left as is: the existing rule "all wrapped lines render" came from other Java evidence;
   settle it with a second Java case before changing either.
+
+
+## 2026-12-02 — twg on a copy of production data (30 renders against Java)
+
+Real data showed what the test records did not. Each finding was probed on the Java server
+(the same `.prpt`, modified SQL or parameters) before the engine changed.
+
+- **PHIC dates printed `2026-01-07` instead of `01/07/2026`** → the format is `MM/dd/YYYY`;
+  `YYYY` (Java's week-year) was not in the token map, so the whole pattern fell back to ISO →
+  `formats._java_week_year` (US rules: weeks start on Sunday, week 1 holds 1 January).
+
+- **A long PHIC letter lost its rows off the bottom of the page** (58 remittances → rows drawn
+  at y −469) → a band was never split: taller than the page, it was painted whole → the flow
+  places a block band holding a sub-report child by child and the sub-report band by band
+  (`_Flow._split`, `emit_subreport.sections`).
+
+- **Java's continuation pages had no letterhead** → a page that starts while a sub-report
+  prints takes the sub-report's own page header and footer, not the master's (58-row letter:
+  letterhead on page 1 only, rows from the top margin) → `_Flow.active_sub`.
+
+- **Loan report: the loan name missing from page 2's header** → Java evaluates each page
+  header with the first row printed on that page (the column is NULL on some rows) →
+  `_Flow.emit(..., page_row)`; a flowed sub-report keeps the master row.
+
+- **COE without compensation: body lines 12pt apart instead of 23.5** → the cells are
+  `style="padding: 0.08px 0"`; Java counts a CSS px in a table cell's padding as 72pt and pads
+  every line of the cell (1px → 72pt above and below each line; padding on `<p>` applies once)
+  → `richtext._cell_padding`, `Line.pad_top/pad_bottom`.
+
+- **Clearance letters 4pt low** → HTML text with `line-height="20"`: Java puts the text at the
+  top of each line and the extra space below; plain text (PHIC labels, line-height 15) stays
+  centred → `Painter.draw_rich`.
+
+- **Payslip without earnings: 13pt gap before "Total Earnings"** → the LEFT JOIN returns one
+  row of NULLs; Java gives a plain band of all-NULL fields no height (an empty string or one
+  value keeps it) → `renderer._all_null_row`, kept to the probed shape.
+
+- **SOA closing paragraph 3.8pt high** → the sub-report root's `padding-top="3"` was ignored →
+  the emitter insets the content by the root's top/bottom padding and border.
+
+- **A PostgreSQL 18 dump does not restore into 17** (`NOT NULL id,` inside `CREATE TABLE` for
+  the `ir_act_*` tables that inherit `ir_actions`) → convert with `pg_restore -f`, drop those
+  constraint lines (17 inherits the parent's NOT NULL), load with `psql`.
+
+- Still different, by a few points horizontally, one or two words each: a bold heading Java lets
+  overflow its 100pt box by 1pt instead of wrapping (loan report), a name in HTML (COE), one
+  right-aligned amount (stock move form), and the receiving report's labels, which the local
+  Tomcat prints as missing-glyph boxes.
+

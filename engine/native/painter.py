@@ -28,6 +28,11 @@ _INVISIBLE = dict.fromkeys(map(ord, "\ufeff\u200b\u200c\u200d\u2060"))
 RICH_TEXT_SIZE = 12.0
 
 
+def _rich_advance(line, style: Style) -> float:
+    """A rich-text line's height: its pitch plus its table cell's padding."""
+    return line_advance(line.size, style) + line.pad_top + line.pad_bottom
+
+
 def _drop_invisible(text):
     return text.translate(_INVISIBLE) if text else text
 
@@ -231,7 +236,7 @@ class Painter:
 
     def measure_rich(self, html: str, style: Style, width: float) -> float:
         lines, ins, _w = self._rich_lines(html, style, width)
-        return sum(line_advance(l.size, style) for l in lines) + ins["top"] + ins["bottom"]
+        return sum(_rich_advance(l, style) for l in lines) + ins["top"] + ins["bottom"]
 
     def draw_rich(self, box, html: str, style: Style) -> None:
         """Rich text: styled fragments per line, wrapped like plain text
@@ -240,12 +245,16 @@ class Painter:
             return
         x, y, w, h = box
         lines, ins, inner_w = self._rich_lines(html, style, w)
-        block_h = sum(line_advance(l.size, style) for l in lines)
+        block_h = sum(_rich_advance(l, style) for l in lines)
         top = self._block_top(y, h, ins, block_h, style)
         for line in lines:
             advance = line_advance(line.size, style)
+            top += line.pad_top
+            # a line-height larger than the font leaves its extra space
+            # below the text (Java's HTML text; twg's clearance letters) —
+            # plain text centres it instead (draw_text)
             asc = max([max_ascent(richtext.font_name(f), f.size) for _t, f in line.fragments]
-                      or [0.0]) + (advance - line.size) / 2.0
+                      or [0.0])
             pdf_y = self._pdf_y(top + asc)
             align = line.align or "left"
             if align == "right":
@@ -274,7 +283,7 @@ class Painter:
                 self.c.setStrokeColorRGB(*rgb)
                 self.c.setLineWidth(max(0.5, size / 18.0))
                 self.c.line(lx, ly, lx + lw, ly)
-            top += advance
+            top += advance + line.pad_bottom
         self.c.setFillColorRGB(0, 0, 0)
         self.c.setStrokeColorRGB(0, 0, 0)
 

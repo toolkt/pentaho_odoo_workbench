@@ -55,3 +55,16 @@ def test_format_value_date_empty_or_none_pattern_is_iso():
     assert format_value(
         datetime.datetime(2026, 8, 12, 14, 30, 5), None
     ) == "2026-08-12 14:30:05"
+
+
+def test_week_year_pattern_prints_like_java():
+    # twg's PHIC letters: date-field format "MM/dd/YYYY" (YYYY = Java's
+    # week-year, US rules: weeks start on Sunday, week 1 holds 1 January);
+    # it printed as 2026-01-07 natively, 01/07/2026 in Java
+    import datetime
+    from native.formats import format_value
+    assert format_value(datetime.date(2026, 1, 7), "MM/dd/YYYY") == "01/07/2026"
+    # Sun 27 Dec 2026 – Sat 2 Jan 2027 is week 1 of 2027
+    assert format_value(datetime.date(2026, 12, 27), "MM/dd/YYYY") == "12/27/2027"
+    assert format_value(datetime.date(2026, 12, 26), "MM/dd/YYYY") == "12/26/2026"
+    assert format_value(datetime.datetime(2026, 3, 6, 8, 0), "dd/MM/YYYY") == "06/03/2026"

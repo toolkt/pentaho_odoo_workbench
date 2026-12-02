@@ -229,3 +229,47 @@ def test_line_height_is_inherited_from_the_band():
     band = PrptBundle.from_bytes(_report(body)).report_header
     assert band.elements[0].elements[0].style.line_height == 20.0
     assert _band_height(band, _painter(), {"t": "one line"}) == 20.0
+
+
+def test_table_cell_padding_in_px_pads_every_line_like_java():
+    # twg's COE without compensation builds its body as a one-column table,
+    # each cell style="padding: 0.08px 0;". Probed on the Java server: every
+    # line in such a cell (wrapped or an empty <br> line) gets the padding
+    # above and below, a px counting as 72pt (0.08px → 5.76pt; 1px → 72pt);
+    # padding:0 and a cell without style keep plain 12pt lines
+    html = ('<table cellpadding="0" cellspacing="0" width="100%">'
+            '<tr><td align="left" style="padding: 0.08px 0;">One two.</td></tr>'
+            '<tr><td align="left" style="padding: 0.06px 0;"><br>Three.</td></tr>'
+            '<tr><td>Plain.</td></tr></table>')
+    lines = richtext.layout(html, BASE, 10000)
+    assert _texts(lines) == ["One two.", "", "Three.", "Plain."]
+    pads = [(round(l.pad_top, 2), round(l.pad_bottom, 2)) for l in lines]
+    assert pads == [(5.76, 5.76), (4.32, 4.32), (4.32, 4.32), (0.0, 0.0)]
+    # padding-top alone pads the top only; padding outside a cell does not
+    assert [l.pad_top for l in richtext.layout(
+        '<table><tr><td style="padding-top: 0.08px;">x</td></tr></table>', BASE, 10000)] == [
+        richtext.PX_POINTS * 0.08]
+    assert richtext.layout('<p style="padding: 0.08px 0;">x</p>', BASE, 10000)[0].pad_top == 0.0
+
+
+def test_padded_cell_lines_measure_and_paint_at_the_java_pitch():
+    row = {"line1": ('<table cellpadding="0" cellspacing="0" width="100%">'
+                     '<tr><td style="padding: 0.08px 0;">One.</td></tr>'
+                     '<tr><td style="padding: 0.08px 0;">Two.</td></tr></table>')}
+    band = PrptBundle.from_bytes(_report(_field("line1", h="0", dynamic=True))).report_header
+    # two 12pt lines, each 5.76pt above and below (Java: pitch 23.52pt)
+    assert abs(_band_height(band, _painter(), row) - 2 * 23.52) < 0.01
+
+
+def test_rich_text_line_height_adds_its_space_below_the_text():
+    # twg's clearance letters: HTML fields with line-height="20". Java sets
+    # each line's text at the top of its 20pt line (the extra space below);
+    # native centred it, 4pt lower on every line. Plain text keeps centring
+    # (the PHIC labels with line-height 15 match Java as they are).
+    from test_subreport_params_and_row_height import _text_positions
+    row = {"a": "First line.", "b": "First line."}
+    body = _field("a", y=0, h="0", dynamic=True, line_height=20) + _field("b", y=100, h="0", dynamic=True)
+    texts = _text_positions(NativeRenderer(lambda sql, p: [row]).render(_report(body), {}))
+    (y_with, y_without) = [y for _p, t, y in texts if t == "First line."]
+    # same baseline relative to each field's top (PDF y grows upward)
+    assert abs((y_with - y_without) - 100.0) < 0.01
