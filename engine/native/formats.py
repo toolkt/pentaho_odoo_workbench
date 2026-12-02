@@ -98,7 +98,19 @@ _DATE_TOKEN_MAP = {
     ("m", 2): "%M",
     ("s", 2): "%S",
     ("a", 1): "%p",
+    # Java's week-year (twg's PHIC letters print "MM/dd/YYYY"): no strftime
+    # code matches Java's US week rules, so a marker filled in by format_value
+    ("Y", 4): "\x01Y\x01",
 }
+
+
+def _java_week_year(value) -> int:
+    """SimpleDateFormat "YYYY" under US rules: weeks start on Sunday and week
+    1 is the week holding 1 January, so the last days of December can belong
+    to next year's week 1."""
+    days_to_saturday = (5 - value.weekday()) % 7
+    week_end = value + datetime.timedelta(days=days_to_saturday)
+    return value.year + 1 if week_end.year > value.year else value.year
 
 # separator/punctuation characters passed through the format literally
 _DATE_LITERAL_CHARS = set("/-: ,.")
@@ -146,7 +158,8 @@ def format_value(value, pattern: Optional[str]) -> str:
         if pattern:
             strftime_fmt = java_dateformat_to_strftime(pattern)
             if strftime_fmt is not None:
-                return value.strftime(strftime_fmt)
+                return value.strftime(strftime_fmt).replace(
+                    "\x01Y\x01", "%04d" % _java_week_year(value))
         if isinstance(value, datetime.datetime):
             return value.strftime("%Y-%m-%d %H:%M:%S")
         return value.strftime("%Y-%m-%d")

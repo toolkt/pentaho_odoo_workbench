@@ -760,3 +760,114 @@ def test_subreport_root_borders_are_painted_and_push_the_footer_down():
     product_y = [b[1] for t, b in recorder.texts if t == "LONG SPAN ROOF"][0]
     remarks_y = [b[1] for t, b in recorder.texts if t == "Remarks"][0]
     assert remarks_y >= y + h > product_y
+
+
+def _letter_with_long_table(rows: int, page_header: str = "") -> bytes:
+    # twg's PHIC letters: the report header is a block of [the letter body,
+    # the remittance sub-report]; with 10+ rows the table reaches the page
+    # footer. Java flows the sub-report's rows onto the next page.
+    body = ('<band><element-style><spatial-styles x="0" y="0" min-width="400" '
+            'min-height="200"/></element-style>%s</band>' % _text_field("title", height="20"))
+    return _make_prpt({
+        "styles.xml": ('<r><page-definition pageformat="LETTER" orientation="portrait" '
+                       'margin-top="72" margin-left="72" margin-bottom="72" margin-right="72"/>'
+                       '<page-header>%s</page-header></r>' % page_header),
+        "datadefinition.xml": '<r><data-source report-query="Master"/></r>',
+        "datasources/ds.xml": _sql_datasource_part("Master", "SELECT title FROM master"),
+        # as Report Designer writes it: the sub-report is a sibling after
+        # the section's root-level-content (the parser stacks them as a block)
+        "layout.xml": ('<r><report-header><root-level-content>%s</root-level-content>'
+                       '<sub-report href="/subreport/content.xml"/>'
+                       '</report-header><report-footer><root-level-content>%s'
+                       '</root-level-content></report-footer></r>'
+                       % (body, _text_field("footer_text", height="12"))),
+        "subreport/styles.xml": "<r/>",
+        "subreport/datadefinition.xml": '<r><data-source report-query="Lines"/></r>',
+        "subreport/datasources/ds.xml": _sql_datasource_part("Lines", "SELECT line FROM lines"),
+        "subreport/layout.xml": _details_layout(_text_field("line", height="20")),
+    }), rows
+
+
+def _text_positions(pdf: bytes):
+    """[(page index, text, y)] of every text run."""
+    from pypdf import PdfReader
+    out = []
+    for index, page in enumerate(PdfReader(io.BytesIO(pdf)).pages):
+        def visit(text, cm, tm, font_dict, font_size, index=index):
+            if text.strip():
+                out.append((index, text.strip(), tm[5] * cm[3] + cm[5]))
+        page.extract_text(visitor_text=visit)
+    return out
+
+
+def test_a_long_subreport_in_a_block_report_header_flows_over_pages():
+    prpt, count = _letter_with_long_table(60)
+
+    def execute_query(sql, params):
+        if "FROM lines" in sql:
+            return [{"line": "row %02d" % i} for i in range(count)]
+        return [{"title": "CERTIFICATION", "footer_text": "Computer generated"}]
+
+    texts = _text_positions(NativeRenderer(execute_query).render(prpt, {}))
+    lines = [t for _p, t, _y in texts if t.startswith("row ")]
+    assert lines == ["row %02d" % i for i in range(count)]  # each once, in order
+    assert max(p for p, _t, _y in texts) >= 1
+    # nothing printed into the bottom margin (PDF y grows upward)
+    assert min(y for _p, _t, y in texts) >= 72 - 1
+    # the letter body prints once, the footer after the last row
+    assert [t for _p, t, _y in texts].count("CERTIFICATION") == 1
+    last_row_page = [p for p, t, _y in texts if t == "row %02d" % (count - 1)][0]
+    footer_page = [p for p, t, _y in texts if t == "Computer generated"][0]
+    assert footer_page >= last_row_page
+
+
+def test_a_row_whose_fields_are_all_null_takes_no_space():
+    # twg's payslip: the earnings query LEFT JOINs, so a payslip without
+    # earnings gives one row of NULLs. Probed on the Java server: that row
+    # takes no space ("Total Earnings" sits where it does with no rows); a
+    # row with one value, or with an empty string, takes its full height
+    from native.renderer import _band_height
+    cells = (_text_field("description", x=0, width=100, height="13.392")
+             + _text_field("amount", x=124, width=100, height="13.392"))
+    details = PrptBundle.from_bytes(_make_prpt({
+        "styles.xml": "<r/>", "datadefinition.xml": "<r/>",
+        "layout.xml": _details_layout(cells)})).group.details
+    painter = Painter(rl_canvas.Canvas(io.BytesIO()), 792)
+    assert _band_height(details, painter, {"description": None, "amount": None}) == 0.0
+    assert _band_height(details, painter, {"description": None, "amount": 5}) == 13.392
+    assert _band_height(details, painter, {"description": "", "amount": None}) == 13.392
+    # a label in the band keeps it (not probed: the old behaviour stays)
+    labelled = PrptBundle.from_bytes(_make_prpt({
+        "styles.xml": "<r/>", "datadefinition.xml": "<r/>",
+        "layout.xml": _details_layout(cells + '<label><element-style><spatial-styles x="0" '
+                                      'y="0" min-width="50" min-height="10"/></element-style>'
+                                      '<value>Static</value></label>')})).group.details
+    assert _band_height(labelled, painter, {"description": None, "amount": None}) == 13.392
+
+
+def test_subreport_root_padding_offsets_its_content():
+    # twg's SOA: the closing-paragraph sub-report's root style has
+    # padding-top="3"; Java prints the paragraph 3pt below where native did
+    def make(padding):
+        return _make_prpt({
+            "styles.xml": "<r/>", "datadefinition.xml": "<r/>",
+            "layout.xml": ("<r><report-header><root-level-content>"
+                           '<sub-report href="/subreport/content.xml"/>'
+                           "</root-level-content></report-header></r>"),
+            "subreport/styles.xml": "<r/>",
+            "subreport/datadefinition.xml": '<r><data-source report-query="Lines"/></r>',
+            "subreport/datasources/ds.xml": _sql_datasource_part("Lines", "SELECT line FROM lines"),
+            "subreport/layout.xml": (
+                '<r><element-style><border-styles padding-top="%s" padding-bottom="%s"/>'
+                '</element-style>%s</r>' % (padding, padding,
+                                            _details_layout(_text_field("line", height="12"))[3:-4])),
+        })
+    renderer = NativeRenderer(lambda sql, params: [{"line": "Should you find"}])
+    emitter = renderer._subreport_emitter({})
+    for padding, top in (("0", 0.0), ("3", 3.0)):
+        recorder = _BorderRecorder()
+        sub = PrptBundle.from_bytes(make(padding)).report_header.elements[0].subreport
+        height = emitter(sub, recorder, 0, 100, {})
+        assert height == 12.0 + 2 * top
+        assert emitter.measure(sub, 0, {}, lambda b, row, inner: 12.0 if b.elements else 0.0) == height
+        assert [box[1] for text, box in recorder.texts] == [100 + top]

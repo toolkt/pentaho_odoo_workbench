@@ -44,14 +44,44 @@ _SPACE = re.compile(r"([ \t\n\r\f]+)")   # HTML whitespace; &nbsp; is not
 
 class Line(object):
     """One laid-out line: [(text, Fmt)] fragments, their width and the
-    largest font size on it (an empty line keeps the size of its font)."""
-    __slots__ = ("fragments", "width", "size", "align")
+    largest font size on it (an empty line keeps the size of its font);
+    pad_top/pad_bottom: the space its table cell's padding adds above and
+    below it (see _cell_padding)."""
+    __slots__ = ("fragments", "width", "size", "align", "pad_top", "pad_bottom")
 
-    def __init__(self, size: float, align: Optional[str]):
+    def __init__(self, size: float, align: Optional[str], pad=(0.0, 0.0)):
         self.fragments = []  # type: List[tuple]
         self.width = 0.0
         self.size = size
         self.align = align
+        self.pad_top, self.pad_bottom = pad
+
+
+# Java's HTML text (Swing's CSS through Pentaho) counts a CSS px in a table
+# cell's padding as 72pt, and pads every line of the cell with it — probed
+# on the Java server with twg's COE body (padding: 0.08px 0 → each line
+# 5.76pt above and below; 1px → 72pt)
+PX_POINTS = 72.0
+
+
+def _px(value: str) -> float:
+    m = re.match(r"([0-9.]+)px$", value.strip().lower())
+    return float(m.group(1)) * PX_POINTS if m else 0.0
+
+
+def _cell_padding(css: dict) -> tuple:
+    """(top, bottom) points a td/th style adds around each of its lines.
+    Only px values (the twg shape, probed); other units add nothing."""
+    top = bottom = 0.0
+    parts = css.get("padding", "").split()
+    if parts:
+        top = _px(parts[0])
+        bottom = _px(parts[2] if len(parts) > 2 else parts[0])
+    if "padding-top" in css:
+        top = _px(css["padding-top"])
+    if "padding-bottom" in css:
+        bottom = _px(css["padding-bottom"])
+    return top, bottom
 
 
 def font_name(fmt: Fmt) -> str:
@@ -131,7 +161,8 @@ def _apply_css(fmt: Fmt, css: dict) -> Fmt:
 
 
 class _Parser(HTMLParser):
-    """HTML → tokens: ("text", str, Fmt) | ("br", Fmt) | ("block", align)."""
+    """HTML → tokens: ("text", str, Fmt) | ("br", Fmt) | ("block", align) |
+    ("pad", (top, bottom)) — the padding of the table cell lines are in."""
 
     def __init__(self, base: Fmt, align: Optional[str]):
         HTMLParser.__init__(self, convert_charrefs=True)
@@ -182,6 +213,8 @@ class _Parser(HTMLParser):
             self.tokens.append(("block", align))
         elif tag in ("td", "th") and self.tokens and self.tokens[-1][0] == "text":
             self.tokens.append(("text", " ", fmt))  # cells of one row stay apart
+        if tag in ("td", "th"):
+            self.tokens.append(("pad", _cell_padding(css)))
 
     def handle_startendtag(self, tag, attrs):
         if tag == "br":
@@ -202,6 +235,8 @@ class _Parser(HTMLParser):
             return
         if tag in _BLOCK_TAGS:
             self.tokens.append(("block", self._stack[-1][2]))
+        elif tag in ("td", "th"):
+            self.tokens.append(("pad", (0.0, 0.0)))
 
     def handle_data(self, data):
         if not self._skip and data:
@@ -225,11 +260,12 @@ def layout(html: str, base: Fmt, width: float, align: Optional[str] = None) -> L
     """Word-wrap a rich value to `width`; hard-break words wider than a line."""
     width = max(1.0, width)
     lines = []  # type: List[Line]
-    state = {"line": Line(base.size, align), "space": None, "word": [], "align": align}
+    state = {"line": Line(base.size, align), "space": None, "word": [], "align": align,
+             "pad": (0.0, 0.0)}
 
     def end_line():
         lines.append(state["line"])
-        state["line"] = Line(base.size, state["align"])
+        state["line"] = Line(base.size, state["align"], state["pad"])
         state["space"] = None
 
     def add(text, fmt):
@@ -285,6 +321,13 @@ def layout(html: str, base: Fmt, width: float, align: Optional[str] = None) -> L
             if not state["line"].fragments:
                 state["line"].size = token[1].size
             end_line()
+        elif kind == "pad":
+            # a cell's padding applies to the lines inside it; text already
+            # on the current line keeps the padding it started with
+            place_word()
+            state["pad"] = token[1]
+            if not state["line"].fragments:
+                state["line"].pad_top, state["line"].pad_bottom = token[1]
         else:  # block boundary
             place_word()
             state["align"] = token[1]

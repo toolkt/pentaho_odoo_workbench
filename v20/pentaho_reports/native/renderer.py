@@ -178,7 +178,9 @@ class NativeRenderer:
             # A nested (group-body) sub-report group has no details of its
             # own, so resolve down to the leaf group's details band.
             leaf = _leaf_group(sub.group)
-            y = origin_y
+            # the root style's top/bottom padding (and border) insets the
+            # content (Java; twg's SOA closing paragraph: padding-top="3")
+            y = origin_y + _side_inset(sub.root_style, "top")
             y += _paint_band(sub.report_header, painter, origin_x, y, first, inner, width)
             if rows:
                 y += _paint_band(leaf.details_header, painter, origin_x, y, first, inner, width)
@@ -187,6 +189,7 @@ class NativeRenderer:
             if rows:
                 y += _paint_band(leaf.details_footer, painter, origin_x, y, last, inner, width)
             y += _paint_band(sub.report_footer, painter, origin_x, y, last, inner, width)
+            y += _side_inset(sub.root_style, "bottom")
             # the root style's min-height is the sub-report's minimum height,
             # printed rows or none (Java; twg's PHIC letters)
             height = max(y - origin_y, sub.root_style.height or 0.0)
@@ -208,7 +211,8 @@ class NativeRenderer:
             last = rows[-1] if rows else first
             inner = self._subreport_emitter(sub_parameters)
             leaf = _leaf_group(sub.group)
-            total = measurer(sub.report_header, first, inner)
+            total = _side_inset(sub.root_style, "top") + _side_inset(sub.root_style, "bottom")
+            total += measurer(sub.report_header, first, inner)
             if rows:
                 total += measurer(leaf.details_header, first, inner)
             for row in rows:
@@ -218,7 +222,28 @@ class NativeRenderer:
             total += measurer(sub.report_footer, last, inner)
             return max(total, sub.root_style.height or 0.0)
 
+        def subreport_sections(sub: PrptBundle, master_row: dict) -> list:
+            """[(band, row, emitter)] in print order: what emit_subreport
+            paints, for a flow that places each band itself."""
+            if sub is None or not sub.root_style.visible:
+                return []
+            sub_parameters = _subreport_parameters(sub, parameters, master_row)
+            rows = self._fetch_rows(sub, sub_parameters)
+            first = rows[0] if rows else _empty_row(sub, sub_parameters, master_row)
+            last = rows[-1] if rows else first
+            inner = self._subreport_emitter(sub_parameters)
+            leaf = _leaf_group(sub.group)
+            out = [(sub.report_header, first, inner)]
+            if rows:
+                out.append((leaf.details_header, first, inner))
+            out.extend((leaf.details, row, inner) for row in rows)
+            if rows:
+                out.append((leaf.details_footer, last, inner))
+            out.append((sub.report_footer, last, inner))
+            return out
+
         emit_subreport.measure = measure_subreport
+        emit_subreport.sections = subreport_sections
         return emit_subreport
 
 
@@ -413,13 +438,36 @@ _TEXT_KINDS = ("label", "text-field", "number-field", "date-field")
 _FLOW_LAYOUTS = ("row", "block")
 
 
+_FIELD_KINDS = ("text-field", "number-field", "date-field")
+
+
+def _all_null_row(band, row: dict) -> bool:
+    """A plain band of data fields whose values are all NULL takes no space.
+
+    Probed on the Java server with twg's payslip earnings (a LEFT JOIN row of
+    NULLs): such a row printed nothing and took no height, while a row with
+    one value, or an empty string, took its full height. Kept to the probed
+    shape — only field elements, none with a null-value, border, background
+    or expression, in a band with no own height, border or background.
+    """
+    style = band.style
+    if not band.elements or style.height or style.borders or style.bg_color:
+        return False
+    for el in band.elements:
+        if (el.kind not in _FIELD_KINDS or not el.field or el.null_value is not None
+                or el.attribute_expressions or el.style.borders or el.style.bg_color
+                or row.get(el.field) is not None):
+            return False
+    return True
+
+
 def _band_height(band: Band, painter: Painter, row: dict, measure_sub=None) -> float:
     """Height of a band instance = max bottom edge of its content (+ insets).
 
     A row band is as tall as its tallest child, a block band as tall as its
     children stacked (see _flow_children); every other layout is a canvas.
     """
-    if not band.style.visible:
+    if not band.style.visible or _all_null_row(band, row):
         return 0.0
     content = 0.0
     if band.style.layout in _FLOW_LAYOUTS:
@@ -688,17 +736,25 @@ class _Flow:
         self.content_top = m_top + self.header_h
         self.content_bottom = page_h - m_bottom - self.footer_h
         self.cursor = None  # type: Optional[float]  — None → page not started yet
+        # the sub-report being flowed band by band (see _split): a page that
+        # starts while it prints takes ITS page header and footer (Java)
+        self.active_sub = None  # type: Optional[PrptBundle]
 
-    def _page_row(self) -> dict:
-        """The page bands' row, with this page's PageFunction/PageOfPages values."""
+    def _page_row(self, base: Optional[dict] = None) -> dict:
+        """The page bands' row, with this page's PageFunction/PageOfPages values.
+
+        `base`: the row the page header sees — the first row printed on the
+        page (Java; twg's loan report names the loan from a column that is
+        NULL on some rows: page 2's header showed it, page 1's did not)."""
+        base = self.page_band_row if base is None else base
         if not self.page_functions:
-            return self.page_band_row
-        row = dict(self.page_band_row)
+            return base
+        row = dict(base)
         for ex in self.page_functions:
             row[ex.name] = _page_text(ex, self.page_no, self.total_pages)
         return row
 
-    def _start_page(self) -> None:
+    def _start_page(self, header_row: Optional[dict] = None) -> None:
         self.page_no += 1
         row = self._page_row()
         # the watermark sits behind everything on every page and takes no
@@ -707,26 +763,74 @@ class _Flow:
         if self.bundle.watermark.elements:
             _paint_band(self.bundle.watermark, self.painter, self.margin_left, self.margin_top,
                         row)
-        _paint_band(self.bundle.page_header, self.painter, self.margin_left, self.margin_top,
-                    row)
-        if self.bundle.page_footer.elements:
-            _paint_band(self.bundle.page_footer, self.painter, self.margin_left,
-                        self.content_bottom, row)
+        # a page that starts inside a flowed sub-report has the sub-report's
+        # page bands, not the master's (Java: twg's PHIC letter prints its
+        # letterhead on page 1 only; the next pages start at the top margin)
+        source = self.active_sub or self.bundle
+        header, footer = source.page_header, source.page_footer
+        m_top, _m_left, m_bottom, _m_right = self.bundle.page.margins
+        header_row = self._page_row(header_row)
+        self.content_top = m_top + _band_height(header, self.painter, header_row)
+        self.content_bottom = self.page_h - m_bottom - _band_height(footer, self.painter, row)
+        _paint_band(header, self.painter, self.margin_left, self.margin_top, header_row)
+        if footer.elements:
+            _paint_band(footer, self.painter, self.margin_left, self.content_bottom, row)
         self.cursor = self.content_top
 
-    def emit(self, band: Band, row: dict, subrenderer=None) -> None:
+    def emit(self, band: Band, row: dict, subrenderer=None,
+             page_row: Optional[dict] = None) -> None:
+        """page_row: the master report's row, for the page header, while a
+        sub-report's bands are flowed (defaults to `row`)."""
+        page_row = row if page_row is None else page_row
         height = _band_height(band, self.painter, row, subrenderer)
         if height <= 0 and not band.elements:
             return
         if self.cursor is None:
-            self._start_page()
-        elif self.cursor + height > self.content_bottom and self.cursor > self.content_top:
+            self._start_page(page_row)
+        if self.cursor + height > self.content_bottom and self._split(band, row, subrenderer,
+                                                                       page_row):
+            return
+        if self.cursor + height > self.content_bottom and self.cursor > self.content_top:
             self.painter.c.showPage()
-            self._start_page()
+            self._start_page(page_row)
         m_top, m_left, m_bottom, m_right = self.bundle.page.margins
         _paint_band(band, self.painter, self.margin_left, self.cursor, row, subrenderer,
                     self.page_w - m_left - m_right)
         self.cursor += height
+
+    def _split(self, band, row: dict, subrenderer, page_row: dict) -> bool:
+        """Flow a block band that holds a sub-report child by child, the
+        sub-report band by band, so its rows continue on the next page as in
+        Java (twg's PHIC letters: a block report header of [letter body,
+        remittance table]). Painted whole, the rows ran off the page.
+
+        Only a plain block band (no borders, background or insets) whose
+        children are bands and sub-reports; anything else keeps the old
+        whole-band placement.
+        """
+        style = band.style
+        if (subrenderer is None or style.layout != "block" or style.borders
+                or style.bg_color or any(_side_inset(style, s) for s in ("top", "bottom"))):
+            return False
+        children = [c for c in (_row_styled(c, row) for c in band.elements) if c.style.visible]
+        if not any(c.kind == "sub-report" for c in children):
+            return False
+        if any(c.kind not in ("band", "sub-report") for c in children):
+            return False
+        for child in children:
+            if child.kind == "band":
+                child_style = copy.copy(child.style)
+                child_style.x = child_style.y = 0.0
+                self.emit(Band(elements=child.elements, style=child_style), row, subrenderer,
+                          page_row)
+            else:
+                outer, self.active_sub = self.active_sub, child.subreport
+                try:
+                    for sub_band, sub_row, inner in subrenderer.sections(child.subreport, row):
+                        self.emit(sub_band, sub_row, inner, page_row)
+                finally:
+                    self.active_sub = outer
+        return True
 
     def finish(self) -> None:
         if self.cursor is None:

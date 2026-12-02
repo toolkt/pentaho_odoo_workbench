@@ -329,3 +329,16 @@ was a reading of the documentation, not of Java output — *Why:* the Java outpu
 reference (rule in CLAUDE.md); with these, 25 of 26 twg renders have no word more than 2pt
 from Java — *Cost if wrong:* a canvas band of non-dynamic `100%` cells is one text line taller
 than before; all fixtures and earlier client reports still pass the suite.
+
+**Pagination and HTML rules taken from the Java server on twg's production data** —
+2026-12-02 — each probed on the Java server with the twg `.prpt` and modified SQL: a block
+band holding a sub-report flows band by band over pages; a page that starts inside a
+sub-report takes its page bands; each page header sees its page's first row; `YYYY` is the
+US week-year; a CSS px in a table cell's padding counts 72pt on every line; HTML line-height
+space goes below the text; a plain band of all-NULL fields takes no space; a sub-report root's
+padding insets its content — *Alternatives:* leave the rows that overflow the page painted
+whole (loses data on long letters) — *Why:* the Java output is the reference, and real
+production data printed these differently — *Cost if wrong:* the all-NULL rule and the px rule
+are kept to the probed shapes (plain field bands; td padding in px) so other reports keep the
+old behaviour.
+
